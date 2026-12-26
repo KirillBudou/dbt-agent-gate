@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dbt-agent-gate"
-version = "0.1.0"
+version = "1.0.0"
 description = "Offline Policy-as-Code linter, Snowflake FinOps static analyzer, PII masking lineage auditor, and DuckDB AI-SQL eval harness for dbt."
 dynamic = ["readme"]
 license = "MIT"
@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 authors = [{ name = "KirillBudou" }]
 keywords = ["dbt", "snowflake", "finops", "pii", "sql", "duckdb", "policy-as-code"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Environment :: Console",
     "Programming Language :: Python :: 3.11",

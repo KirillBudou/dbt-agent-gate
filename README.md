@@ -180,7 +180,7 @@ jobs:
           fetch-depth: 0
       # Restore or generate target/manifest.json here.
       - id: gate
-        uses: KirillBudou/dbt-agent-gate@v0.1.0
+        uses: KirillBudou/dbt-agent-gate@v1.0.0
         with:
           manifest: target/manifest.json
           fail-on: error

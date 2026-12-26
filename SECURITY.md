@@ -1,6 +1,6 @@
 # Security policy
 
-The supported release series is **0.1.x**. Use the latest patch in this series.
+The supported release series is **1.x**. Use the latest release in this series.
 
 ## Report a vulnerability
 

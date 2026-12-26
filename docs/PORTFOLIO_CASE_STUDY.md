@@ -248,7 +248,7 @@ because a passing revenue suite alone says nothing about email masking.
 
 ## Engineering and performance measurements
 
-| Measure | v0.1.0 result |
+| Measure | v1.0.0 result |
 | --- | --- |
 | [Built-in rules](RULES_REFERENCE.md) | 24 across 4 pillars. 5 Medallion (`MED-001`–`MED-005`), 5 PII/GDPR (`PII-001`–`PII-005`), 8 Snowflake FinOps (`FINOPS-001`–`FINOPS-008`), 6 DuckDB golden eval rules (`EVAL-001`–`EVAL-006`) |
 | [YAML presets](CONFIGURATION.md) | 4 — `standard`, `strict`, `finops`, `gdpr` |
@@ -256,8 +256,8 @@ because a passing revenue suite alone says nothing about email masking.
 | Report formats | 4 — `rich` with `--export-svg`, `json`, `markdown`, `sarif` 2.1.0, plus GitHub Actions annotations |
 | MCP tools | 5 — `gate_check_project`, `gate_check_sql`, `gate_trace_pii_lineage`, `gate_run_evals`, `gate_list_rules` |
 | MCP resources | 2 — `dbt-agent-gate://rules/catalog` and `dbt-agent-gate://presets` |
-| pytest | 965 passed on Python 3.13.5 |
-| Combined line and branch coverage | 98% across 5165 statements and 1980 branches |
+| pytest | 1182 passed on Python 3.13.5 |
+| Combined line and branch coverage | 98% across 5586 statements and 2194 branches |
 | Static checks | `mypy --strict` (configured in [pyproject.toml](../pyproject.toml)), `ruff check` and `ruff format --check` pass |
 | Core runtime | 7 dependencies — `sqlglot`, `duckdb`, `pydantic`, `pyyaml`, `typer`, `rich`, `jinja2`. No `dbt-core` or `snowflake-connector-python`. 0 Snowflake credentials |
 
@@ -318,7 +318,7 @@ uv run dbt-agent-gate demo --scenario clean    # 4/4 passed, exit 0
 uv run dbt-agent-gate demo --scenario compare  # 5/5 failed, exit 1
 ```
 
-To reproduce the v0.1.0 demo from [PyPI](https://pypi.org/project/dbt-agent-gate/0.1.0/),
-run `uvx dbt-agent-gate@0.1.0 demo --scenario compare`. For pull requests,
-use `KirillBudou/dbt-agent-gate@v0.1.0` in the
+To reproduce the v1.0.0 demo from [PyPI](https://pypi.org/project/dbt-agent-gate/1.0.0/),
+run `uvx dbt-agent-gate@1.0.0 demo --scenario compare`. For pull requests,
+use `KirillBudou/dbt-agent-gate@v1.0.0` in the
 [GitHub Action workflow](../README.md#github-action).

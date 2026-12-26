@@ -5,6 +5,12 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+### Changed
+
+- Promoted package status to production stable (`1.0.0`) and updated the supported release series to `1.x`.
+
 ### Fixed
 
 - Trace both full-refresh and incremental SQL branches (plus compiled fallback and branch-conditional hooks) in PII lineage and attribute branch-specific leaks accurately.
@@ -44,5 +50,6 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - All external actions in the composite Action, CI and release workflows are pinned to Node 24-era commit SHAs. The composite Action, CI and release jobs enforce the lockfile during dependency sync.
 - Raised the Jinja2 minimum to 3.1.6 and rejected local version identifiers during release validation.
 
-[Unreleased]: https://github.com/KirillBudou/dbt-agent-gate/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/KirillBudou/dbt-agent-gate/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/KirillBudou/dbt-agent-gate/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/KirillBudou/dbt-agent-gate/releases/tag/v0.1.0

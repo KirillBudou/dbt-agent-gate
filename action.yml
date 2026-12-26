@@ -59,7 +59,7 @@ inputs:
     required: false
     default: '.'
   version:
-    description: 'Package version to run ("action" uses the action repo itself, or a PyPI version like "0.1.0")'
+    description: 'Package version to run ("action" uses the action repo itself, or a PyPI version like "1.0.0")'
     required: false
     default: 'action'
   github-token:
