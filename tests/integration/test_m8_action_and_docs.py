@@ -224,7 +224,7 @@ def test_action_contract() -> None:
     assert action["runs"]["using"] == "composite"
     setup, gate, comment, enforce = action["runs"]["steps"]
     assert setup["uses"].startswith("astral-sh/setup-uv@")
-    assert setup["with"]["enable-cache"] is True
+    assert setup["with"]["enable-cache"] == "auto"
     assert setup["with"]["working-directory"] == "${{ github.action_path }}"
     assert setup["with"]["cache-dependency-glob"] == "uv.lock"
     assert gate["id"] == "run-gate" and gate["shell"] == "bash"
@@ -242,7 +242,13 @@ def test_action_contract() -> None:
         "inputs.comment-pr == 'true' && (github.event_name == 'pull_request' || "
         "github.event_name == 'pull_request_target') && steps.run-gate.outputs.markdown-file != ''"
     )
-    assert gate["run"].count('uvx --from "$PACKAGE_SPEC"') == 1
+    assert (
+        gate["run"].count(
+            'uv run --project "$ACTION_PATH" --locked --no-dev dbt-agent-gate "${args[@]}"'
+        )
+        == 1
+    )
+    assert gate["run"].count('uvx --from "dbt-agent-gate==${INPUT_VERSION}"') == 1
     assert comment["uses"].startswith("actions/github-script@")
     assert comment["env"]["MARKDOWN_FILE"] == "${{ steps.run-gate.outputs.markdown-file }}"
     assert "process.env.MARKDOWN_FILE" in comment["with"]["script"]
@@ -288,7 +294,9 @@ def test_action_repository_options(tmp_path: Path, project: str) -> None:
         )
         env["PR_HEAD_SHA"] = "abc123"
     stub = r"""
-    uvx() {
+    uv() {
+        [[ -z "${VIRTUAL_ENV:-}" ]] || return 88
+        [[ "$UV_PROJECT_ENVIRONMENT" == "$REPORT_DIR/.venv" ]] || return 89
         printf '%s\n' "$@"
         printf '%s' '{"summary":{"passed":true,"error_count":0,"warning_count":0}}' > "$JSON_OUT"
     }
@@ -302,6 +310,7 @@ def test_action_repository_options(tmp_path: Path, project: str) -> None:
         GITHUB_WORKSPACE=str(workspace),
         GITHUB_SERVER_URL="https://example.org",
         GITHUB_REPOSITORY="org/repo",
+        VIRTUAL_ENV=str(tmp_path / "caller-venv"),
         **env,
     )
     assert result.returncode == 0, result.stderr
@@ -337,10 +346,11 @@ def test_action_report_fallback(tmp_path: Path, code: int, report: str, expected
     output = tmp_path / "outputs"
     # Run the actual step with a local CLI stand-in. No packages or network required.
     stub = """
-    uvx() {
-        [[ "$1" == --from && "$2" == "$ACTION_PATH" ]] || return 90
-        [[ "$3" == --with-editable && "$4" == "$ACTION_PATH" ]] || return 91
-        [[ "$5" == dbt-agent-gate && "$6" == check ]] || return 92
+    uv() {
+        [[ "$1" == run && "$2" == --project && "$3" == "$ACTION_PATH" ]] || return 90
+        [[ "$4" == --locked && "$5" == --no-dev ]] || return 91
+        [[ "$6" == dbt-agent-gate && "$7" == check ]] || return 92
+        [[ "$UV_PROJECT_ENVIRONMENT" == "$REPORT_DIR/.venv" ]] || return 93
         if [[ -n "$REPORT" ]]; then printf '%s' "$REPORT" > "$JSON_OUT"; fi
         return "$CODE"
     }
@@ -371,6 +381,82 @@ def test_action_report_fallback(tmp_path: Path, code: int, report: str, expected
     assert values["exit-code"] == str(expected)
     enforced = _run_bash(enforce["run"], tmp_path, GATE_EXIT_CODE=values["exit-code"])
     assert enforced.returncode == expected
+
+
+def test_action_pypi_version_invalid_version_and_python_fallback(tmp_path: Path) -> None:
+    action = _yaml("action.yml")
+    gate = action["runs"]["steps"][1]
+    env = _input_defaults(action)
+    env["INPUT_VERSION"] = "0.1.0"
+    output = tmp_path / "outputs"
+    # Simulate a runner where python3 is a broken alias and only python (or uv python) works.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    broken_py3 = fake_bin / "python3"
+    broken_py3.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+    broken_py3.chmod(0o755)
+    working_py = fake_bin / "python"
+    working_py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    working_py.chmod(0o755)
+    stub = """
+    uvx() {
+        [[ "$1" == --from && "$2" == "dbt-agent-gate==0.1.0" ]] || return 90
+        [[ "$3" == dbt-agent-gate && "$4" == check ]] || return 91
+        printf '%s' '{"summary":{"passed":true,"error_count":0,"warning_count":0}}' > "$JSON_OUT"
+    }
+    """
+    result = _run_bash(
+        stub + gate["run"],
+        tmp_path,
+        PATH=f"{fake_bin}:{os.environ['PATH']}",
+        ACTION_PATH=str(ROOT),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_OUTPUT=str(output),
+        **env,
+    )
+    assert result.returncode == 0, result.stderr
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert values["passed"] == "true" and values["exit-code"] == "0"
+
+    # Also verify fallback to `uv run --no-project python -I` when neither python3 nor python works.
+    broken_py = fake_bin / "python"
+    broken_py.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+    uv_fallback_stub = f"""
+    uv() {{
+        if [[ "$1" == run && "$2" == --no-project && "$3" == python ]]; then
+            shift 3
+            "{sys.executable}" "$@"
+            return $?
+        fi
+        return 95
+    }}
+    """
+    output2 = tmp_path / "outputs2"
+    fallback = _run_bash(
+        uv_fallback_stub + stub + gate["run"],
+        tmp_path,
+        PATH=f"{fake_bin}:{os.environ['PATH']}",
+        ACTION_PATH=str(ROOT),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_OUTPUT=str(output2),
+        **env,
+    )
+    assert fallback.returncode == 0, fallback.stderr
+    values2 = dict(line.split("=", 1) for line in output2.read_text(encoding="utf-8").splitlines())
+    assert values2["passed"] == "true" and values2["exit-code"] == "0"
+
+    # Invalid package version fails before execution with exit 2.
+    invalid_env = {**env, "INPUT_VERSION": "0.1.0; echo pwn"}
+    invalid = _run_bash(
+        gate["run"],
+        tmp_path,
+        ACTION_PATH=str(ROOT),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_OUTPUT=str(tmp_path / "outputs3"),
+        **invalid_env,
+    )
+    assert invalid.returncode == 2
+    assert "Invalid package version." in invalid.stderr
 
 
 @pytest.mark.parametrize("rows", [8_000, 12_000])

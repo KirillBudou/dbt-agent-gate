@@ -31,7 +31,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Security
 
 - DuckDB applies a separate timeout to each query, with a default of 30 seconds.
-- All external actions in the composite Action, CI and release workflows are pinned to commit SHAs. CI and release jobs enforce the lockfile during dependency sync.
+- All external actions in the composite Action, CI and release workflows are pinned to Node 24-era commit SHAs. The composite Action, CI and release jobs enforce the lockfile during dependency sync.
 - Raised the Jinja2 minimum to 3.1.6 and rejected local version identifiers during release validation.
 
 [Unreleased]: https://github.com/KirillBudou/dbt-agent-gate/compare/v0.1.0...HEAD

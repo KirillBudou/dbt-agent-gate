@@ -90,9 +90,9 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        enable-cache: true
+        enable-cache: auto
         working-directory: ${{ github.action_path }}
         cache-dependency-glob: "uv.lock"
 
@@ -119,16 +119,29 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        unset CDPATH
+        unset CDPATH VIRTUAL_ENV
         if [[ ! -d "$INPUT_WORKING_DIRECTORY" ]]; then
           echo "Working directory does not exist." >&2
           exit 2
         fi
         cd -- "$INPUT_WORKING_DIRECTORY"
 
+        if [[ "$INPUT_VERSION" != "action" && ! "$INPUT_VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+          echo "Invalid package version." >&2
+          exit 2
+        fi
+
+        if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+          PYTHON=(python3 -I)
+        elif command -v python >/dev/null 2>&1 && python -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+          PYTHON=(python -I)
+        else
+          PYTHON=(uv run --no-project python -I)
+        fi
+
         PATH_PREFIX=""
         if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
-          PATH_PREFIX=$(python3 -I - "$GITHUB_WORKSPACE" <<'PY'
+          PATH_PREFIX=$("${PYTHON[@]}" - "$GITHUB_WORKSPACE" <<'PY'
         import sys
         from pathlib import Path
 
@@ -137,17 +150,27 @@ runs:
         if project.is_relative_to(workspace):
             rel = project.relative_to(workspace).as_posix()
             if rel != ".":
-                print(rel)
+                sys.stdout.buffer.write(rel.encode("utf-8"))
         PY
           )
         fi
 
-        REPORT_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/dbt-agent-gate-XXXXXXXX")
+        REPORT_DIR=$("${PYTHON[@]}" - <<'PY'
+        import os
+        import sys
+        import tempfile
+
+        base = os.environ.get("RUNNER_TEMP") or None
+        sys.stdout.buffer.write(
+            tempfile.mkdtemp(prefix="dbt-agent-gate-", dir=base).encode("utf-8")
+        )
+        PY
+        )
         JSON_OUT="$REPORT_DIR/report.json"
         MD_OUT="$REPORT_DIR/summary.md"
         SARIF_ABS=""
         if [[ -n "$INPUT_SARIF_FILE" ]]; then
-          SARIF_ABS=$(python3 -I - "$INPUT_SARIF_FILE" <<'PY'
+          SARIF_ABS=$("${PYTHON[@]}" - "$INPUT_SARIF_FILE" <<'PY'
         import sys
         from pathlib import Path
 
@@ -155,21 +178,9 @@ runs:
         if "\n" in str(path) or "\r" in str(path):
             sys.exit("Invalid newline in SARIF output path.")
         path.parent.mkdir(parents=True, exist_ok=True)
-        print(path)
+        sys.stdout.buffer.write(str(path).encode("utf-8"))
         PY
           )
-        fi
-
-        if [[ "$INPUT_VERSION" == "action" ]]; then
-          PACKAGE_SPEC="$ACTION_PATH"
-          # Use this checkout even when uv cached a wheel before a source-only change.
-          tool=(--with-editable "$ACTION_PATH" dbt-agent-gate)
-        elif [[ "$INPUT_VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
-          PACKAGE_SPEC="dbt-agent-gate==${INPUT_VERSION}"
-          tool=(dbt-agent-gate)
-        else
-          echo "Invalid package version." >&2
-          exit 2
         fi
 
         args=(check --manifest "$INPUT_MANIFEST" --format rich
@@ -200,11 +211,18 @@ runs:
         fi
 
         set +e
-        uvx --from "$PACKAGE_SPEC" "${tool[@]}" "${args[@]}"
-        GATE_EXIT_CODE=$?
+        if [[ "$INPUT_VERSION" == "action" ]]; then
+          # Run the checked-out action with dependencies locked to uv.lock in an isolated venv.
+          UV_PROJECT_ENVIRONMENT="$REPORT_DIR/.venv" \
+            uv run --project "$ACTION_PATH" --locked --no-dev dbt-agent-gate "${args[@]}"
+          GATE_EXIT_CODE=$?
+        else
+          uvx --from "dbt-agent-gate==${INPUT_VERSION}" dbt-agent-gate "${args[@]}"
+          GATE_EXIT_CODE=$?
+        fi
         set -e
 
-        if ! python3 -I - "$JSON_OUT" >> "$GITHUB_OUTPUT" <<'PY'
+        if ! "${PYTHON[@]}" - "$JSON_OUT" >> "$GITHUB_OUTPUT" <<'PY'
         import json
         import sys
 
@@ -218,9 +236,11 @@ runs:
                 raise ValueError("Invalid gate summary")
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             sys.exit("Missing or invalid gate JSON summary.")
-        print(f"passed={str(passed).lower()}")
-        print(f"error-count={errors}")
-        print(f"warning-count={warnings}")
+        sys.stdout.buffer.write(
+            f"passed={str(passed).lower()}\nerror-count={errors}\nwarning-count={warnings}\n".encode(
+                "utf-8"
+            )
+        )
         PY
         then
           printf 'passed=false\nerror-count=0\nwarning-count=0\n' >> "$GITHUB_OUTPUT"
@@ -241,7 +261,7 @@ runs:
 
     - id: comment-pr
       if: inputs.comment-pr == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.run-gate.outputs.markdown-file != ''
-      uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
         ALLOW_CUSTOM_BOT: ${{ inputs.github-token != github.token }}
         MARKDOWN_FILE: ${{ steps.run-gate.outputs.markdown-file }}

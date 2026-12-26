@@ -175,7 +175,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Restore or generate target/manifest.json here.
@@ -192,11 +192,13 @@ jobs:
           sarif_file: ${{ steps.gate.outputs.sarif-file }}
 ```
 
-The Action posts annotations, appends a job summary and updates a single PR
-comment before enforcing the gate. Set `comment-pr: 'false'` to skip comments
-or `sarif-file: ''` to disable SARIF. Fork permissions may prevent comments.
-The outputs are `passed`, `error-count`, `warning-count`, `json-file`,
-`markdown-file` and `sarif-file`. See GitHub's
+The Action uses `bash` (tested on `ubuntu-latest`, with Python fallback for
+Linux, macOS and Windows Git Bash runners) and pins dependencies to `uv.lock`
+under the default `version: action` mode. It posts annotations, appends a job
+summary and updates a single PR comment before enforcing the gate. Set
+`comment-pr: 'false'` to skip comments or `sarif-file: ''` to disable SARIF.
+Fork permissions may prevent comments. The outputs are `passed`, `error-count`,
+`warning-count`, `json-file`, `markdown-file` and `sarif-file`. See GitHub's
 [SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file).
 
 ## MCP for coding agents

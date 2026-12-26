@@ -256,7 +256,7 @@ because a passing revenue suite alone says nothing about email masking.
 | Report formats | 4 — `rich` with `--export-svg`, `json`, `markdown`, `sarif` 2.1.0, plus GitHub Actions annotations |
 | MCP tools | 5 — `gate_check_project`, `gate_check_sql`, `gate_trace_pii_lineage`, `gate_run_evals`, `gate_list_rules` |
 | MCP resources | 2 — `dbt-agent-gate://rules/catalog` and `dbt-agent-gate://presets` |
-| pytest | 964 passed on Python 3.13.5 |
+| pytest | 965 passed on Python 3.13.5 |
 | Combined line and branch coverage | 98% across 5165 statements and 1980 branches |
 | Static checks | `mypy --strict` (configured in [pyproject.toml](../pyproject.toml)), `ruff check` and `ruff format --check` pass |
 | Core runtime | 7 dependencies — `sqlglot`, `duckdb`, `pydantic`, `pyyaml`, `typer`, `rich`, `jinja2`. No `dbt-core` or `snowflake-connector-python`. 0 Snowflake credentials |
