@@ -1,0 +1,14 @@
+version: 1
+extends: ["builtin:standard"]
+
+rules:
+  MED-001: {enabled: false}
+  MED-002: {enabled: false}
+  MED-003: {enabled: false}
+  MED-004: {enabled: false}
+  MED-005: {enabled: false}
+  PII-001: {enabled: false}
+  PII-002: {enabled: false}
+  PII-003: {enabled: false}
+  PII-004: {enabled: false}
+  PII-005: {enabled: false}

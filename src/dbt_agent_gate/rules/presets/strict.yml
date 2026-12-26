@@ -1,0 +1,13 @@
+version: 1
+extends: ["builtin:standard"]
+require_suppression_reason: true
+
+rules:
+  MED-004: {severity: error}
+  PII-003: {severity: error}
+  PII-004: {severity: error}
+  FINOPS-003:
+    params:
+      check_ctes: true
+  FINOPS-004: {severity: error}
+  FINOPS-006: {severity: error}

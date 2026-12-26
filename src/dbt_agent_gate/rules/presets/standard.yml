@@ -1,0 +1,106 @@
+version: 1
+
+fail_on: error
+require_suppression_reason: false
+include_packages: []
+exclude_paths:
+  - "models/sandbox/**"
+exclude_models:
+  - "tmp_*"
+
+layers:
+  order: ["source", "staging", "intermediate", "marts"]
+  definitions:
+    staging:
+      path_globs: ["models/staging/**"]
+      name_prefixes: ["stg_"]
+      tags: ["staging"]
+    intermediate:
+      path_globs: ["models/intermediate/**"]
+      name_prefixes: ["int_"]
+      tags: ["intermediate"]
+    marts:
+      path_globs: ["models/marts/**"]
+      name_prefixes: ["fct_", "dim_", "mart_"]
+      tags: ["marts"]
+  allowed_upstreams:
+    staging: ["source", "seed"]
+    intermediate: ["staging", "intermediate", "seed"]
+    marts: ["staging", "intermediate", "marts", "seed"]
+
+pii:
+  pii_tags: ["pii", "pii_high", "pii_restricted", "gdpr", "sensitive"]
+  pii_meta_keys:
+    pii: [true]
+    contains_pii: [true]
+    classification: ["pii", "confidential", "restricted", "secret"]
+    gdpr_category: []
+  masking_meta_keys: ["masking_policy", "snowflake_masking_policy", "policy_tag", "snowflake_tag"]
+  masking_tags: ["masked", "snowflake_masked"]
+  masking_hook_macros:
+    - "apply_masking_policy"
+    - "apply_snowflake_tags"
+    - "dbt_snow_mask"
+    - "apply_meta_as_tags"
+  anonymization_functions: ["SHA2", "SHA2_HEX", "SHA1", "MD5", "HASH", "MASK_PII"]
+  heuristic_column_patterns:
+    - "(^|_)email($|_)"
+    - "(^|_)ssn($|_)"
+    - "(^|_)iban($|_)"
+    - "(^|_)national_id($|_)"
+    - "(^|_)phone(_number)?($|_)"
+    - "(^|_)dob$|(^|_)birth_?date($|_)"
+    - "(^|_)passport($|_)"
+    - "(^|_)credit_card|card_number"
+    - "(^|_)ip_address($|_)"
+
+finops:
+  large_table_row_threshold: 10000000
+  large_table_bytes_threshold: 1073741824
+  large_table_tags: ["large_table", "ledger", "high_volume", "fact_large"]
+  large_table_meta_key: "table_size_tier"
+  max_cluster_keys: 4
+  sargable_sensitive_functions:
+    - "DATE_TRUNC"
+    - "TO_DATE"
+    - "DATE"
+    - "YEAR"
+    - "MONTH"
+    - "DAY"
+    - "CAST"
+    - "TRY_CAST"
+    - "COALESCE"
+    - "LOWER"
+    - "UPPER"
+    - "SUBSTR"
+    - "SUBSTRING"
+    - "LEFT"
+
+rules:
+  MED-001: {enabled: true, severity: error}
+  MED-002: {enabled: true, severity: error}
+  MED-003: {enabled: true, severity: error}
+  MED-004: {enabled: true, severity: warning}
+  MED-005: {enabled: true, severity: warning}
+
+  PII-001: {enabled: true, severity: error}
+  PII-002: {enabled: true, severity: error}
+  PII-003: {enabled: true, severity: warning}
+  PII-004: {enabled: true, severity: warning}
+  PII-005: {enabled: true, severity: warning}
+
+  FINOPS-001: {enabled: true, severity: error}
+  # Large or ledger tables escalate unscoped merges to error.
+  FINOPS-002: {enabled: true, severity: warning}
+  # Intermediate models use warning for SELECT * and marts use error.
+  FINOPS-003:
+    enabled: true
+    severity: error
+    params:
+      allow_in_layers: ["staging"]
+      allow_ephemeral: true
+  FINOPS-004: {enabled: true, severity: warning}
+  FINOPS-005: {enabled: true, severity: error}
+  FINOPS-006: {enabled: true, severity: warning}
+  FINOPS-007: {enabled: true, severity: warning}
+  FINOPS-008: {enabled: true, severity: error}

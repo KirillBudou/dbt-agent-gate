@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/KirillBudou/dbt-agent-gate/security/advisories/new
+    about: Share sensitive details privately with the maintainers.

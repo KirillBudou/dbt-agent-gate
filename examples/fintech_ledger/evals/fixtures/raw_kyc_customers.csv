@@ -1,0 +1,6 @@
+customer_id,email,iban,country_code,kyc_tier,updated_at
+C-101,alice.synthetic@example.invalid,DE00000000000000000001,DE,tier_2,2026-01-10 09:00:00
+C-102,bob.old.synthetic@example.invalid,FR00000000000000000002,FR,tier_1,2026-01-05 08:00:00
+C-102,bob.synthetic@example.invalid,FR00000000000000000002,FR,tier_2,2026-01-14 12:00:00
+C-103,clara.synthetic@example.invalid,NL00000000000000000003,NL,tier_2,2026-01-11 10:30:00
+C-104,david.synthetic@example.invalid,DE00000000000000000004,DE,tier_2,2026-01-12 11:00:00

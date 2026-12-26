@@ -1,0 +1,79 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v13.json",
+    "dbt_version": "2.0.0",
+    "project_name": "shop",
+    "adapter_type": "snowflake",
+    "future_flag": true
+  },
+  "nodes": {
+    "model.shop.stg_orders": {
+      "unique_id": "model.shop.stg_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "stg_orders",
+      "database": "warehouse",
+      "schema": "stage",
+      "original_file_path": "models/staging/stg_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "source.shop.raw.orders"
+        ]
+      },
+      "config": {
+        "next_setting": 1
+      },
+      "future_field": {
+        "nested": true
+      },
+      "raw_code": "select order_id from raw.orders"
+    },
+    "model.shop.fct_orders": {
+      "unique_id": "model.shop.fct_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "fct_orders",
+      "database": "warehouse",
+      "schema": "marts",
+      "original_file_path": "models/marts/fct_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "model.shop.stg_orders"
+        ]
+      },
+      "raw_code": "select * from stage.stg_orders"
+    }
+  },
+  "sources": {
+    "source.shop.raw.orders": {
+      "unique_id": "source.shop.raw.orders",
+      "resource_type": "source",
+      "package_name": "shop",
+      "name": "orders",
+      "database": "warehouse",
+      "schema": "raw",
+      "original_file_path": "models/sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "source_name": "raw"
+    }
+  },
+  "exposures": {
+    "exposure.shop.sales": {
+      "unique_id": "exposure.shop.sales",
+      "resource_type": "exposure",
+      "package_name": "shop",
+      "name": "sales",
+      "type": "dashboard",
+      "depends_on": {
+        "nodes": [
+          "model.shop.fct_orders"
+        ]
+      }
+    }
+  },
+  "future_section": [
+    1
+  ]
+}

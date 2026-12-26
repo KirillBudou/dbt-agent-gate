@@ -1,0 +1,147 @@
+name: CI
+
+"on":
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --locked --all-extras --dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src tests scripts
+      - run: uv run python scripts/generate_rules_docs.py --check
+      - run: uv run python scripts/generate_portfolio_assets.py --check
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --locked --all-extras --dev
+      - run: uv run pytest -m "not benchmark" --cov=dbt_agent_gate --cov-report=term-missing
+      - run: uv run pytest -m benchmark --no-cov
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv build
+      - run: uvx --from "twine>=7" twine check --strict dist/*
+      - name: Verify wheel contents
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          (wheel,) = Path("dist").glob("*.whl")
+          required = {
+              "dbt_agent_gate/py.typed",
+              "dbt_agent_gate/mcp/server.py",
+              "dbt_agent_gate/rules/presets/standard.yml",
+              "dbt_agent_gate/rules/presets/strict.yml",
+              "dbt_agent_gate/rules/presets/finops.yml",
+              "dbt_agent_gate/rules/presets/gdpr.yml",
+          }
+          data = Path("src/dbt_agent_gate/demo/data")
+          assets = {p.relative_to("src").as_posix() for p in data.rglob("*") if p.is_file()}
+          if not assets:
+              raise SystemExit("No bundled demo assets found")
+          required.update(assets)
+          with ZipFile(wheel) as archive:
+              missing = required.difference(archive.namelist())
+          if missing:
+              raise SystemExit(f"Missing wheel files: {sorted(missing)}")
+          print(f"Verified {len(required)} required wheel files ({len(assets)} demo assets)")
+          PY
+      - name: Smoke test the installed wheel outside the checkout
+        run: |
+          wheels=("$PWD"/dist/*.whl)
+          WHEEL="${wheels[0]}"
+          cd /tmp
+          uvx --from "$WHEEL" dbt-agent-gate demo --scenario clean
+
+  action-self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: clean
+        uses: ./
+        with:
+          working-directory: examples/fintech_ledger
+          manifest: fixtures/clean/manifest.json
+          catalog: fixtures/clean/catalog.json
+          config: dbt-agent-gate.yml
+          eval-suite: evals/finance_golden.yml
+          comment-pr: 'false'
+          sarif-file: clean.sarif
+      - id: bad
+        uses: ./
+        continue-on-error: true
+        with:
+          working-directory: examples/fintech_ledger
+          manifest: fixtures/bad_agent_pr/manifest.json
+          catalog: fixtures/bad_agent_pr/catalog.json
+          baseline-manifest: fixtures/clean/manifest.json
+          config: dbt-agent-gate.yml
+          eval-suite: evals/finance_golden.yml
+          comment-pr: 'false'
+          sarif-file: bad.sarif
+      - name: Verify gate outcomes and both SARIF 2.1.0 reports
+        env:
+          CLEAN_PASSED: ${{ steps.clean.outputs.passed }}
+          CLEAN_ERRORS: ${{ steps.clean.outputs.error-count }}
+          CLEAN_SARIF: ${{ steps.clean.outputs.sarif-file }}
+          BAD_OUTCOME: ${{ steps.bad.outcome }}
+          BAD_PASSED: ${{ steps.bad.outputs.passed }}
+          BAD_ERRORS: ${{ steps.bad.outputs.error-count }}
+          BAD_SARIF: ${{ steps.bad.outputs.sarif-file }}
+        run: |
+          uv run --locked --dev python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import unquote
+
+          from tests.integration.test_sarif_schema_valid import _assert_sarif_valid
+
+          assert os.environ["CLEAN_PASSED"] == "true"
+          assert os.environ["CLEAN_ERRORS"] == "0"
+          assert os.environ["BAD_OUTCOME"] == "failure"
+          assert os.environ["BAD_PASSED"] == "false"
+          assert int(os.environ["BAD_ERRORS"]) > 0
+          for scenario in ("CLEAN", "BAD"):
+              path = Path(os.environ[f"{scenario}_SARIF"])
+              assert path.is_file(), path
+              log = json.loads(path.read_text(encoding="utf-8"))
+              _assert_sarif_valid(log)
+              results = log["runs"][0]["results"]
+              assert bool(results) == (scenario == "BAD")
+              for result in results:
+                  uri = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                  assert uri and (Path(os.environ["GITHUB_WORKSPACE"]) / unquote(uri)).is_file(), uri
+          PY

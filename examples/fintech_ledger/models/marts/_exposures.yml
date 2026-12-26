@@ -1,0 +1,16 @@
+version: 2
+
+exposures:
+  - name: finance_executive_dashboard
+    type: dashboard
+    maturity: high
+    description: Executive EUR revenue and KYC portfolio dashboard.
+    tags: ["finance", "executive"]
+    meta:
+      owner: finance-data-team
+    depends_on:
+      - ref('fct_daily_net_revenue')
+      - ref('dim_customers')
+    owner:
+      name: Finance Data Team
+      email: finance-data@example.invalid

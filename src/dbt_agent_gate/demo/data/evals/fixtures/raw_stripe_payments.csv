@@ -1,0 +1,6 @@
+payment_id,customer_id,amount_cents,fee_cents,currency,status,created_at
+PAY-001,C-101,100000,2000,EUR,settled,2026-01-15 09:15:00
+PAY-002,C-102,130000,5000,USD,settled,2026-01-15 10:30:00
+PAY-003,C-103,40000,1000,GBP,settled,2026-01-15 11:45:00
+PAY-004,C-104,16000,420,EUR,settled,2026-01-15 14:20:00
+PAY-005,C-101,50000,1000,EUR,refunded,2026-01-15 16:00:00

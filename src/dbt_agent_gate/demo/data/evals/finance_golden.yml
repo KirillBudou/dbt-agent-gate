@@ -1,0 +1,82 @@
+version: 1
+name: "EU FinTech Ledger Golden Evals"
+fixtures_dir: "./fixtures"
+
+fixtures:
+  source.fintech_ledger.raw_stripe.payments:
+    format: csv
+    path: "raw_stripe_payments.csv"
+    types:
+      payment_id: VARCHAR
+      customer_id: VARCHAR
+      amount_cents: BIGINT
+      fee_cents: BIGINT
+      currency: VARCHAR
+      status: VARCHAR
+      created_at: TIMESTAMP
+  source.fintech_ledger.raw_fx.daily_rates:
+    format: inline
+    types:
+      rate_date: DATE
+      currency: VARCHAR
+      eur_rate: DECIMAL(18,6)
+    rows:
+      - { rate_date: "2026-01-15", currency: "EUR", eur_rate: 1.0 }
+      - { rate_date: "2026-01-15", currency: "USD", eur_rate: 0.92 }
+      - { rate_date: "2026-01-15", currency: "GBP", eur_rate: 1.18 }
+  source.fintech_ledger.raw_kyc.customers:
+    format: csv
+    path: "raw_kyc_customers.csv"
+    types:
+      customer_id: VARCHAR
+      email: VARCHAR
+      iban: VARCHAR
+      country_code: VARCHAR
+      kyc_tier: VARCHAR
+      updated_at: TIMESTAMP
+
+assertions:
+  - id: "net_revenue_total"
+    type: metric_tolerance
+    model: "model.fintech_ledger.fct_daily_net_revenue"
+    description: "Total net EUR revenue matches accounting baseline"
+    query: "SELECT ROUND(SUM(net_revenue_eur), 2) AS val FROM {{ target }}"
+    expected: 2746.00
+    abs_tol: 0.01
+    rel_tol: 0.0001
+
+  - id: "daily_revenue_grain"
+    type: grain_invariant
+    model: "model.fintech_ledger.fct_daily_net_revenue"
+    description: "One row per (revenue_date, country_code) with no join fanout"
+    grain_columns: ["revenue_date", "country_code"]
+    expected_row_count: 3
+    min_rows: 1
+    max_rows: 10
+    allow_null_grain: false
+
+  - id: "daily_revenue_snapshot"
+    type: rowset_snapshot
+    model: "model.fintech_ledger.fct_daily_net_revenue"
+    description: "Exact daily revenue breakdown matches golden CSV"
+    expected_file: "golden_daily_net_revenue.csv"
+    order_sensitive: false
+    float_decimals: 2
+    ignore_columns: ["_loaded_at"]
+
+  - id: "ledger_conservation"
+    type: conservation
+    description: "Sum of settled gross revenue in mart equals intermediate settled payments"
+    left_model: "model.fintech_ledger.fct_daily_net_revenue"
+    left_query: "SELECT ROUND(SUM(gross_revenue_eur), 2) FROM {{ left }}"
+    right_model: "model.fintech_ledger.int_payments_eur"
+    right_query: "SELECT ROUND(SUM(gross_amount_eur), 2) FROM {{ right }} WHERE status = 'settled'"
+    abs_tol: 0.01
+
+  - id: "pr_drift_guard"
+    type: baseline_diff
+    model: "model.fintech_ledger.fct_daily_net_revenue"
+    description: "No unintended metric or row-count drift vs main branch"
+    grain_columns: ["revenue_date", "country_code"]
+    metric_columns: ["gross_revenue_eur", "net_revenue_eur", "payment_count"]
+    rel_tol: 0.001

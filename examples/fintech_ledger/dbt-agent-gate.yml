@@ -1,0 +1,3 @@
+version: 1
+extends: ["builtin:standard"]
+fail_on: error

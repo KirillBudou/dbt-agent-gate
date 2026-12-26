@@ -1,0 +1,340 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v11.json",
+    "dbt_version": "1.7.9",
+    "project_name": "shop",
+    "adapter_type": "snowflake"
+  },
+  "nodes": {
+    "model.shop.fct_orders": {
+      "unique_id": "model.shop.fct_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "fct_orders",
+      "database": "warehouse",
+      "schema": "marts",
+      "original_file_path": "models/marts/fct_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "model.shop.int_orders"
+        ]
+      },
+      "raw_code": "select * from {{ ref('int_orders') }}",
+      "compiled_code": "select * from warehouse.core.int_orders",
+      "config": {
+        "materialized": "incremental",
+        "incremental_strategy": "merge",
+        "unique_key": "order_id",
+        "cluster_by": [
+          "ordered_at",
+          "order_id"
+        ],
+        "incremental_predicates": [
+          "recent",
+          "bounded"
+        ],
+        "on_schema_change": "fail",
+        "full_refresh": false,
+        "copy_grants": true,
+        "secure": true,
+        "transient": false,
+        "contract": {
+          "enforced": true
+        },
+        "post-hook": [
+          "call audit_orders()",
+          {
+            "sql": "call publish_orders()",
+            "transaction": false
+          }
+        ],
+        "pre-hook": "call prepare_orders()",
+        "grants": {
+          "select": [
+            "readers",
+            "analysts"
+          ],
+          "references": "auditors"
+        },
+        "snowflake_warehouse": "batch_wh"
+      },
+      "incremental_predicates": "recent",
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "data_type": "INT",
+          "description": "Synthetic order key",
+          "tags": [
+            "key"
+          ],
+          "meta": {
+            "primary": true
+          },
+          "policy_tags": [
+            "internal"
+          ]
+        },
+        "amount": {
+          "name": "amount",
+          "data_type": "DECIMAL(12,2)"
+        }
+      }
+    },
+    "model.shop.int_orders": {
+      "unique_id": "model.shop.int_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "int_orders",
+      "database": "warehouse",
+      "schema": "core",
+      "original_file_path": "models/intermediate/int_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "model.shop.stg_orders",
+          "seed.shop.currency"
+        ]
+      },
+      "raw_code": "select o.* from {{ ref('stg_orders') }} o join {{ ref('currency') }} c using (currency_code)",
+      "compiled_code": "select o.* from stage.stg_orders o join seeds.currency c using (currency_code)"
+    },
+    "model.shop.stg_orders": {
+      "unique_id": "model.shop.stg_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "stg_orders",
+      "database": "warehouse",
+      "schema": "stage",
+      "original_file_path": "models/staging/stg_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "source.shop.raw.orders"
+        ]
+      },
+      "patch_path": "shop://models/staging/schema.yml",
+      "raw_code": "select * from {{ source('raw', 'orders') }}",
+      "compiled_code": "select * from warehouse.raw.order_feed",
+      "config": {
+        "unique_key": [
+          "order_id",
+          "ordered_at"
+        ],
+        "cluster_by": "ordered_at",
+        "incremental_predicates": "recent",
+        "post_hook": {
+          "sql": "call record_run()"
+        },
+        "pre_hook": [
+          "call start_run()"
+        ]
+      },
+      "contract": {
+        "enforced": true
+      }
+    },
+    "seed.shop.currency": {
+      "unique_id": "seed.shop.currency",
+      "resource_type": "seed",
+      "package_name": "shop",
+      "name": "currency",
+      "database": "warehouse",
+      "schema": "seeds",
+      "original_file_path": "seeds/currency.csv",
+      "depends_on": {
+        "nodes": []
+      },
+      "config": {
+        "materialized": "seed"
+      },
+      "columns": {
+        "currency_code": {
+          "name": "currency_code",
+          "data_type": "VARCHAR"
+        }
+      }
+    },
+    "snapshot.shop.order_history": {
+      "unique_id": "snapshot.shop.order_history",
+      "resource_type": "snapshot",
+      "package_name": "shop",
+      "name": "order_history",
+      "database": "warehouse",
+      "schema": "history",
+      "original_file_path": "snapshots/order_history.sql",
+      "depends_on": {
+        "nodes": [
+          "source.shop.raw.orders"
+        ]
+      },
+      "config": {
+        "materialized": "snapshot",
+        "unique_key": "order_id"
+      }
+    },
+    "test.shop.unique_order_id": {
+      "unique_id": "test.shop.unique_order_id",
+      "resource_type": "test",
+      "package_name": "shop",
+      "name": "unique_order_id",
+      "original_file_path": "models/marts/schema.yml",
+      "depends_on": {
+        "nodes": [
+          "model.shop.fct_orders"
+        ]
+      },
+      "test_metadata": {
+        "name": "unique",
+        "namespace": null,
+        "kwargs": {
+          "column_name": "order_id"
+        }
+      },
+      "column_name": "order_id",
+      "attached_node": "model.shop.fct_orders"
+    },
+    "test.shop.positive_amount": {
+      "unique_id": "test.shop.positive_amount",
+      "resource_type": "test",
+      "package_name": "shop",
+      "name": "positive_amount",
+      "original_file_path": "tests/positive_amount.sql",
+      "depends_on": {
+        "nodes": [
+          "model.shop.fct_orders"
+        ]
+      },
+      "raw_code": "select * from {{ ref('fct_orders') }} where amount < 0"
+    },
+    "test.shop.order_pair": {
+      "unique_id": "test.shop.order_pair",
+      "resource_type": "test",
+      "package_name": "shop",
+      "name": "order_pair",
+      "depends_on": {
+        "nodes": [
+          "model.shop.stg_orders"
+        ]
+      },
+      "test_metadata": {
+        "name": "unique_combination_of_columns",
+        "namespace": "dbt_utils",
+        "kwargs": {
+          "combination_of_columns": [
+            "order_id",
+            "ordered_at"
+          ]
+        }
+      }
+    }
+  },
+  "sources": {
+    "source.shop.raw.orders": {
+      "unique_id": "source.shop.raw.orders",
+      "resource_type": "source",
+      "package_name": "shop",
+      "name": "orders",
+      "database": "warehouse",
+      "schema": "raw",
+      "original_file_path": "models/sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "source_name": "raw",
+      "identifier": "order_feed",
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "description": "Raw order key",
+          "data_type": "TEXT",
+          "meta": {
+            "key": true
+          },
+          "tags": [
+            "raw_key"
+          ]
+        },
+        "amount": {
+          "name": "amount"
+        },
+        "currency_code": {
+          "name": "currency_code"
+        }
+      }
+    }
+  },
+  "exposures": {
+    "exposure.shop.sales": {
+      "unique_id": "exposure.shop.sales",
+      "resource_type": "exposure",
+      "package_name": "shop",
+      "name": "sales",
+      "type": "dashboard",
+      "maturity": "high",
+      "depends_on": {
+        "nodes": [
+          "model.shop.fct_orders"
+        ]
+      },
+      "tags": [
+        "sales"
+      ],
+      "meta": {
+        "team": "reporting"
+      }
+    }
+  },
+  "parent_map": {
+    "model.shop.fct_orders": [
+      "model.shop.int_orders"
+    ],
+    "model.shop.int_orders": [
+      "model.shop.stg_orders",
+      "seed.shop.currency"
+    ],
+    "model.shop.stg_orders": [
+      "source.shop.raw.orders"
+    ],
+    "seed.shop.currency": [],
+    "snapshot.shop.order_history": [
+      "source.shop.raw.orders"
+    ],
+    "test.shop.unique_order_id": [
+      "model.shop.fct_orders"
+    ],
+    "test.shop.positive_amount": [
+      "model.shop.fct_orders"
+    ],
+    "test.shop.order_pair": [
+      "model.shop.stg_orders"
+    ],
+    "source.shop.raw.orders": [],
+    "exposure.shop.sales": [
+      "model.shop.fct_orders"
+    ]
+  },
+  "child_map": {
+    "model.shop.fct_orders": [
+      "test.shop.unique_order_id",
+      "test.shop.positive_amount",
+      "exposure.shop.sales"
+    ],
+    "model.shop.int_orders": [
+      "model.shop.fct_orders"
+    ],
+    "model.shop.stg_orders": [
+      "model.shop.int_orders",
+      "test.shop.order_pair"
+    ],
+    "seed.shop.currency": [
+      "model.shop.int_orders"
+    ],
+    "snapshot.shop.order_history": [],
+    "test.shop.unique_order_id": [],
+    "test.shop.positive_amount": [],
+    "test.shop.order_pair": [],
+    "source.shop.raw.orders": [
+      "model.shop.stg_orders",
+      "snapshot.shop.order_history"
+    ],
+    "exposure.shop.sales": []
+  }
+}

@@ -1,0 +1,50 @@
+version: 1
+name: Synthetic payments
+fixtures_dir: .
+fixtures:
+  source.shop.stripe.payments:
+    format: csv
+    path: payments.csv
+    types:
+      payment_id: VARCHAR
+      customer_id: VARCHAR
+      amount: NUMERIC(18,2)
+      posted_at: TIMESTAMP
+  source.shop.kyc.history:
+    format: jsonl
+    path: customers.jsonl
+    types:
+      revision: BIGINT
+assertions:
+  - type: metric_tolerance
+    id: total
+    model: model.shop.mart
+    description: Total settled payments
+    query: SELECT SUM(amount) FROM {{ target }}
+    expected: 30.75
+    abs_tol: 0.01
+  - type: grain_invariant
+    id: unique_payments
+    model: mart
+    grain_columns: [payment_id]
+    expected_row_count: 2
+    min_rows: 1
+    max_rows: 2
+  - type: rowset_snapshot
+    id: payments
+    model: mart
+    expected_file: golden.csv
+    ignore_columns: [REVISION]
+  - type: conservation
+    id: balanced
+    left_model: mart
+    left_query: SELECT SUM(amount) FROM {{ left }}
+    right_model: int_payments
+    right_query: SELECT SUM(amount) FROM {{ right }}
+    rel_tol: 0.001
+  - type: baseline_diff
+    id: drift
+    model: mart
+    grain_columns: [payment_id]
+    metric_columns: [amount]
+    max_diff_rows: 1

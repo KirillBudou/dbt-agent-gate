@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible error, false positive or missed finding.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data only. Remove credentials, private SQL and personal data.
+        [Report vulnerabilities privately](https://github.com/KirillBudou/dbt-agent-gate/security/advisories/new).
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the package version or Action ref, Python version and OS.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give the command or tool call and the smallest synthetic input that reproduces the issue offline.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include relevant rule IDs, exit code and sanitized output.
+    validations:
+      required: true

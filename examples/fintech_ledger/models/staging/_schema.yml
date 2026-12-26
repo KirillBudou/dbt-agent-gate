@@ -1,0 +1,81 @@
+version: 2
+
+models:
+  - name: stg_stripe_payments
+    description: Standardized Stripe payment events in major currency units.
+    meta:
+      owner: payments-platform
+    columns:
+      - name: payment_id
+        data_type: VARCHAR
+        description: Unique Stripe payment identifier
+      - name: customer_id
+        data_type: VARCHAR
+        description: Customer identifier
+      - name: gross_amount
+        data_type: NUMBER(18,2)
+        description: Gross payment amount in original currency
+      - name: fee_amount
+        data_type: NUMBER(18,2)
+        description: Processing fee in original currency
+      - name: currency
+        data_type: VARCHAR
+        description: ISO 4217 currency code
+      - name: status
+        data_type: VARCHAR
+        description: Payment settlement status
+      - name: payment_date
+        data_type: DATE
+        description: UTC payment date
+      - name: created_at
+        data_type: TIMESTAMP_NTZ
+        description: Payment creation timestamp
+
+  - name: stg_kyc_customers
+    config:
+      copy_grants: true
+    description: Deduplicated latest KYC snapshot per customer with GDPR masking metadata.
+    meta:
+      owner: compliance-data
+    columns:
+      - name: customer_id
+        data_type: VARCHAR
+        description: Deduplicated customer identifier
+      - name: email
+        data_type: VARCHAR
+        description: Customer email address (GDPR PII)
+        tags: ["pii"]
+        meta:
+          pii: true
+          masking_policy: mask_email
+      - name: iban
+        data_type: VARCHAR
+        description: Customer IBAN (GDPR PII)
+        tags: ["pii"]
+        meta:
+          pii: true
+          masking_policy: mask_iban
+      - name: country_code
+        data_type: VARCHAR
+        description: ISO 3166-1 alpha-2 country code
+      - name: kyc_tier
+        data_type: VARCHAR
+        description: Latest KYC verification tier
+      - name: updated_at
+        data_type: TIMESTAMP_NTZ
+        description: Timestamp of latest KYC revision
+
+  - name: stg_fx_daily_rates
+    description: Standardized daily EUR FX fixing rates.
+    meta:
+      owner: treasury-data
+    columns:
+      - name: rate_date
+        data_type: DATE
+        description: FX fixing date
+      - name: currency
+        data_type: VARCHAR
+        description: Source ISO 4217 currency code
+      - name: eur_rate
+        data_type: NUMBER(18,6)
+        description: Conversion multiplier from currency to EUR

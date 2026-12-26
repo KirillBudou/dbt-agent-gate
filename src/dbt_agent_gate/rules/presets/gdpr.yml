@@ -1,0 +1,15 @@
+version: 1
+extends: ["builtin:standard"]
+
+rules:
+  MED-005: {enabled: false}
+  PII-003: {severity: error}
+  PII-004: {severity: error}
+  FINOPS-001: {enabled: false}
+  FINOPS-002: {enabled: false}
+  FINOPS-003: {enabled: false}
+  FINOPS-004: {enabled: false}
+  FINOPS-005: {enabled: false}
+  FINOPS-006: {enabled: false}
+  FINOPS-007: {enabled: false}
+  FINOPS-008: {enabled: false}

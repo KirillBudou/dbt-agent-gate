@@ -1,0 +1,122 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dbt-agent-gate"
+version = "0.1.0"
+description = "Offline Policy-as-Code linter, Snowflake FinOps static analyzer, PII masking lineage auditor, and DuckDB AI-SQL eval harness for dbt."
+dynamic = ["readme"]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "KirillBudou" }]
+keywords = ["dbt", "snowflake", "finops", "pii", "sql", "duckdb", "policy-as-code"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Environment :: Console",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = [
+    "sqlglot>=30.0",
+    "duckdb>=2.0",
+    "pydantic>=2.10,<3",
+    "pyyaml>=6.0.2",
+    "typer>=0.26",
+    "rich>=14.0",
+    "jinja2>=3.1.6",
+]
+
+[project.urls]
+Documentation = "https://github.com/KirillBudou/dbt-agent-gate/tree/main/docs"
+Changelog = "https://github.com/KirillBudou/dbt-agent-gate/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/KirillBudou/dbt-agent-gate"
+Repository = "https://github.com/KirillBudou/dbt-agent-gate"
+Issues = "https://github.com/KirillBudou/dbt-agent-gate/issues"
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+all = ["mcp>=2.0"]
+
+[project.scripts]
+dbt-agent-gate = "dbt_agent_gate.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-pyyaml>=6.0.12",
+    "jsonschema>=4.23",
+    "pre-commit>=4.0",
+]
+
+[tool.hatch.metadata.hooks.custom]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dbt_agent_gate"]
+artifacts = ["src/dbt_agent_gate/rules/presets/*.yml", "src/dbt_agent_gate/demo/data/**/*"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/examples",
+    "/scripts",
+    "/.github",
+    "/action.yml",
+    "/hatch_build.py",
+    "/.pre-commit-config.yaml",
+    "/AGENTS.md",
+    "/CONTRIBUTING.md",
+    "/SECURITY.md",
+    "/CODE_OF_CONDUCT.md",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/pyproject.toml",
+    "/uv.lock",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+markers = [
+    "benchmark: performance budget tests (run without coverage tracing)",
+    "unit: fast isolated unit tests",
+    "integration: end-to-end integration tests",
+]
+
+[tool.coverage.run]
+source = ["dbt_agent_gate"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

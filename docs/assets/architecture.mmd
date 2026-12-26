@@ -1,0 +1,47 @@
+flowchart LR
+    subgraph inputs["Inputs"]
+        artifacts["dbt manifest.json + optional catalog.json"]
+        draft["Draft SQL"]
+        policy["YAML Policy & Presets"]
+        fixtures["Synthetic Fixtures + optional Baseline"]
+    end
+
+    subgraph offline["dbt-agent-gate (100% offline)"]
+        builder["Artifact Graph & Schema Builder"]
+        ast["Sandboxed Jinja + SQLGlot Snowflake AST"]
+        lineage["Multi-Hop PII Lineage"]
+        runner["Snowflake -> DuckDB Transpiler & Eval Runner"]
+        subgraph static["Static Rule Engine"]
+            medallion["Medallion"]
+            pii["PII / GDPR"]
+            finops["Snowflake FinOps"]
+        end
+        evals["Golden Evals"]
+        report["GateReport"]
+    end
+
+    subgraph outputs["Outputs & Interfaces"]
+        cli["Rich CLI & SVG"]
+        json["JSON"]
+        pr["PR Markdown & Annotations"]
+        sarif["SARIF 2.1.0"]
+        action["Composite GitHub Action"]
+        mcp["MCP v2 stdio Server"]
+    end
+
+    artifacts --> builder
+    builder --> ast
+    draft --> ast
+    builder --> lineage
+    ast --> lineage
+    policy --> static
+    policy --> runner
+    ast --> medallion & finops
+    lineage --> pii
+    builder --> runner
+    ast --> runner
+    fixtures --> runner
+    runner --> evals
+    medallion & pii & finops & evals --> report
+    report --> cli & json & pr & sarif & mcp
+    json & pr & sarif --> action

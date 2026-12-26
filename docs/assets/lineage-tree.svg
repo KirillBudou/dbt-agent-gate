@@ -1,0 +1,115 @@
+<svg class="rich-terminal" viewBox="0 0 1360 391.59999999999997" xmlns="http://www.w3.org/2000/svg">
+    <!-- Generated with Rich -->
+    <style>
+
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Regular");
+        font-style: normal;
+        font-weight: 400;
+    }
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Bold");
+        font-style: bold;
+        font-weight: 700;
+    }
+
+    .terminal-3512158960-matrix {
+        font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-3512158960-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial, sans-serif;
+    }
+
+    .terminal-3512158960-r1 { fill: #68a0b3;font-weight: bold }
+.terminal-3512158960-r2 { fill: #c5c8c6 }
+.terminal-3512158960-r3 { fill: #868887 }
+.terminal-3512158960-r4 { fill: #c5c8c6;font-weight: bold }
+.terminal-3512158960-r5 { fill: #cc555a;font-weight: bold }
+.terminal-3512158960-r6 { fill: #d0b344 }
+.terminal-3512158960-r7 { fill: #98a84b;font-weight: bold }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-3512158960-clip-terminal">
+      <rect x="0" y="0" width="1341.0" height="340.59999999999997" />
+    </clipPath>
+    <clipPath id="terminal-3512158960-line-0">
+    <rect x="0" y="1.5" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-1">
+    <rect x="0" y="25.9" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-2">
+    <rect x="0" y="50.3" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-3">
+    <rect x="0" y="74.7" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-4">
+    <rect x="0" y="99.1" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-5">
+    <rect x="0" y="123.5" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-6">
+    <rect x="0" y="147.9" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-7">
+    <rect x="0" y="172.3" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-8">
+    <rect x="0" y="196.7" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-9">
+    <rect x="0" y="221.1" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-10">
+    <rect x="0" y="245.5" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-11">
+    <rect x="0" y="269.9" width="1342" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-3512158960-line-12">
+    <rect x="0" y="294.3" width="1342" height="24.65"/>
+            </clipPath>
+    </defs>
+
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1358" height="389.6" rx="8"/><text class="terminal-3512158960-title" fill="#c5c8c6" text-anchor="middle" x="679" y="27">dbt-agent-gate&#160;lineage&#160;(model.fintech_ledger.dim_customers)</text>
+            <g transform="translate(26,22)">
+            <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
+            <circle cx="22" cy="0" r="7" fill="#febc2e"/>
+            <circle cx="44" cy="0" r="7" fill="#28c840"/>
+            </g>
+        
+    <g
+        transform="translate(9, 41)"
+        clip-path="url(#terminal-3512158960-clip-terminal)"
+    >
+    
+    <g class="terminal-3512158960-matrix">
+    <text class="terminal-3512158960-r1" x="0" y="20" textLength="451.4" clip-path="url(#terminal-3512158960-line-0)">FINTECH_ANALYTICS.MARTS.DIM_CUSTOMERS</text><text class="terminal-3512158960-r3" x="463.6" y="20" textLength="439.2" clip-path="url(#terminal-3512158960-line-0)">(model.fintech_ledger.dim_customers)</text><text class="terminal-3512158960-r2" x="1342" y="20" textLength="12.2" clip-path="url(#terminal-3512158960-line-0)">
+</text><text class="terminal-3512158960-r2" x="0" y="44.4" textLength="48.8" clip-path="url(#terminal-3512158960-line-1)">├──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="44.4" textLength="146.4" clip-path="url(#terminal-3512158960-line-1)">COUNTRY_CODE</text><text class="terminal-3512158960-r3" x="207.4" y="44.4" textLength="109.8" clip-path="url(#terminal-3512158960-line-1)">[NON-PII]</text><text class="terminal-3512158960-r3" x="329.4" y="44.4" textLength="597.8" clip-path="url(#terminal-3512158960-line-1)">=&#160;CUSTOMERS_ENRICHED.COUNTRY_CODE&#160;AS&#160;COUNTRY_CODE</text><text class="terminal-3512158960-r2" x="1342" y="44.4" textLength="12.2" clip-path="url(#terminal-3512158960-line-1)">
+</text><text class="terminal-3512158960-r2" x="0" y="68.8" textLength="48.8" clip-path="url(#terminal-3512158960-line-2)">├──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="68.8" textLength="170.8" clip-path="url(#terminal-3512158960-line-2)">CUSTOMER_EMAIL</text><text class="terminal-3512158960-r5" x="231.8" y="68.8" textLength="122" clip-path="url(#terminal-3512158960-line-2)">[UNMASKED]</text><text class="terminal-3512158960-r6" x="366" y="68.8" textLength="207.4" clip-path="url(#terminal-3512158960-line-2)">(upstream&#160;masked)</text><text class="terminal-3512158960-r3" x="585.6" y="68.8" textLength="646.6" clip-path="url(#terminal-3512158960-line-2)">=&#160;CUSTOMERS_ENRICHED.CUSTOMER_EMAIL&#160;AS&#160;CUSTOMER_EMAIL</text><text class="terminal-3512158960-r2" x="1342" y="68.8" textLength="12.2" clip-path="url(#terminal-3512158960-line-2)">
+</text><text class="terminal-3512158960-r2" x="0" y="93.2" textLength="48.8" clip-path="url(#terminal-3512158960-line-3)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="48.8" y="93.2" textLength="48.8" clip-path="url(#terminal-3512158960-line-3)">└──&#160;</text><text class="terminal-3512158960-r4" x="97.6" y="93.2" textLength="427" clip-path="url(#terminal-3512158960-line-3)">FINTECH_RAW.RAW_KYC.CUSTOMERS.EMAIL</text><text class="terminal-3512158960-r7" x="536.8" y="93.2" textLength="97.6" clip-path="url(#terminal-3512158960-line-3)">[masked]</text><text class="terminal-3512158960-r2" x="1342" y="93.2" textLength="12.2" clip-path="url(#terminal-3512158960-line-3)">
+</text><text class="terminal-3512158960-r2" x="0" y="117.6" textLength="48.8" clip-path="url(#terminal-3512158960-line-4)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="97.6" y="117.6" textLength="48.8" clip-path="url(#terminal-3512158960-line-4)">└──&#160;</text><text class="terminal-3512158960-r4" x="146.4" y="117.6" textLength="597.8" clip-path="url(#terminal-3512158960-line-4)">FINTECH_ANALYTICS.STAGING.STG_KYC_CUSTOMERS.EMAIL</text><text class="terminal-3512158960-r7" x="756.4" y="117.6" textLength="97.6" clip-path="url(#terminal-3512158960-line-4)">[masked]</text><text class="terminal-3512158960-r3" x="866.2" y="117.6" textLength="317.2" clip-path="url(#terminal-3512158960-line-4)">(CUSTOMERS.EMAIL&#160;AS&#160;EMAIL)</text><text class="terminal-3512158960-r2" x="1342" y="117.6" textLength="12.2" clip-path="url(#terminal-3512158960-line-4)">
+</text><text class="terminal-3512158960-r2" x="0" y="142" textLength="48.8" clip-path="url(#terminal-3512158960-line-5)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="146.4" y="142" textLength="48.8" clip-path="url(#terminal-3512158960-line-5)">└──&#160;</text><text class="terminal-3512158960-r4" x="195.2" y="142" textLength="634.4" clip-path="url(#terminal-3512158960-line-5)">FINTECH_ANALYTICS.MARTS.DIM_CUSTOMERS.CUSTOMER_EMAIL</text><text class="terminal-3512158960-r5" x="841.8" y="142" textLength="207.4" clip-path="url(#terminal-3512158960-line-5)">[transformed_pii]</text><text class="terminal-3512158960-r5" x="1061.4" y="142" textLength="122" clip-path="url(#terminal-3512158960-line-5)">[UNMASKED]</text><text class="terminal-3512158960-r2" x="1342" y="142" textLength="12.2" clip-path="url(#terminal-3512158960-line-5)">
+</text><text class="terminal-3512158960-r2" x="0" y="166.4" textLength="48.8" clip-path="url(#terminal-3512158960-line-6)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r3" x="195.2" y="166.4" textLength="646.6" clip-path="url(#terminal-3512158960-line-6)">(CUSTOMERS_ENRICHED.CUSTOMER_EMAIL&#160;AS&#160;CUSTOMER_EMAIL)</text><text class="terminal-3512158960-r2" x="1342" y="166.4" textLength="12.2" clip-path="url(#terminal-3512158960-line-6)">
+</text><text class="terminal-3512158960-r2" x="0" y="190.8" textLength="48.8" clip-path="url(#terminal-3512158960-line-7)">├──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="190.8" textLength="134.2" clip-path="url(#terminal-3512158960-line-7)">CUSTOMER_ID</text><text class="terminal-3512158960-r3" x="195.2" y="190.8" textLength="109.8" clip-path="url(#terminal-3512158960-line-7)">[NON-PII]</text><text class="terminal-3512158960-r3" x="317.2" y="190.8" textLength="573.4" clip-path="url(#terminal-3512158960-line-7)">=&#160;CUSTOMERS_ENRICHED.CUSTOMER_ID&#160;AS&#160;CUSTOMER_ID</text><text class="terminal-3512158960-r2" x="1342" y="190.8" textLength="12.2" clip-path="url(#terminal-3512158960-line-7)">
+</text><text class="terminal-3512158960-r2" x="0" y="215.2" textLength="48.8" clip-path="url(#terminal-3512158960-line-8)">├──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="215.2" textLength="48.8" clip-path="url(#terminal-3512158960-line-8)">IBAN</text><text class="terminal-3512158960-r7" x="109.8" y="215.2" textLength="97.6" clip-path="url(#terminal-3512158960-line-8)">[MASKED]</text><text class="terminal-3512158960-r3" x="219.6" y="215.2" textLength="402.6" clip-path="url(#terminal-3512158960-line-8)">=&#160;CUSTOMERS_ENRICHED.IBAN&#160;AS&#160;IBAN</text><text class="terminal-3512158960-r2" x="1342" y="215.2" textLength="12.2" clip-path="url(#terminal-3512158960-line-8)">
+</text><text class="terminal-3512158960-r2" x="0" y="239.6" textLength="48.8" clip-path="url(#terminal-3512158960-line-9)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="48.8" y="239.6" textLength="48.8" clip-path="url(#terminal-3512158960-line-9)">└──&#160;</text><text class="terminal-3512158960-r4" x="97.6" y="239.6" textLength="414.8" clip-path="url(#terminal-3512158960-line-9)">FINTECH_RAW.RAW_KYC.CUSTOMERS.IBAN</text><text class="terminal-3512158960-r7" x="524.6" y="239.6" textLength="97.6" clip-path="url(#terminal-3512158960-line-9)">[masked]</text><text class="terminal-3512158960-r2" x="1342" y="239.6" textLength="12.2" clip-path="url(#terminal-3512158960-line-9)">
+</text><text class="terminal-3512158960-r2" x="0" y="264" textLength="48.8" clip-path="url(#terminal-3512158960-line-10)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="97.6" y="264" textLength="48.8" clip-path="url(#terminal-3512158960-line-10)">└──&#160;</text><text class="terminal-3512158960-r4" x="146.4" y="264" textLength="585.6" clip-path="url(#terminal-3512158960-line-10)">FINTECH_ANALYTICS.STAGING.STG_KYC_CUSTOMERS.IBAN</text><text class="terminal-3512158960-r7" x="744.2" y="264" textLength="97.6" clip-path="url(#terminal-3512158960-line-10)">[masked]</text><text class="terminal-3512158960-r3" x="854" y="264" textLength="292.8" clip-path="url(#terminal-3512158960-line-10)">(CUSTOMERS.IBAN&#160;AS&#160;IBAN)</text><text class="terminal-3512158960-r2" x="1342" y="264" textLength="12.2" clip-path="url(#terminal-3512158960-line-10)">
+</text><text class="terminal-3512158960-r2" x="0" y="288.4" textLength="48.8" clip-path="url(#terminal-3512158960-line-11)">│&#160;&#160;&#160;</text><text class="terminal-3512158960-r2" x="146.4" y="288.4" textLength="48.8" clip-path="url(#terminal-3512158960-line-11)">└──&#160;</text><text class="terminal-3512158960-r4" x="195.2" y="288.4" textLength="512.4" clip-path="url(#terminal-3512158960-line-11)">FINTECH_ANALYTICS.MARTS.DIM_CUSTOMERS.IBAN</text><text class="terminal-3512158960-r7" x="719.8" y="288.4" textLength="97.6" clip-path="url(#terminal-3512158960-line-11)">[masked]</text><text class="terminal-3512158960-r3" x="829.6" y="288.4" textLength="402.6" clip-path="url(#terminal-3512158960-line-11)">(CUSTOMERS_ENRICHED.IBAN&#160;AS&#160;IBAN)</text><text class="terminal-3512158960-r2" x="1342" y="288.4" textLength="12.2" clip-path="url(#terminal-3512158960-line-11)">
+</text><text class="terminal-3512158960-r2" x="0" y="312.8" textLength="48.8" clip-path="url(#terminal-3512158960-line-12)">├──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="312.8" textLength="97.6" clip-path="url(#terminal-3512158960-line-12)">KYC_TIER</text><text class="terminal-3512158960-r3" x="158.6" y="312.8" textLength="109.8" clip-path="url(#terminal-3512158960-line-12)">[NON-PII]</text><text class="terminal-3512158960-r3" x="280.6" y="312.8" textLength="500.2" clip-path="url(#terminal-3512158960-line-12)">=&#160;CUSTOMERS_ENRICHED.KYC_TIER&#160;AS&#160;KYC_TIER</text><text class="terminal-3512158960-r2" x="1342" y="312.8" textLength="12.2" clip-path="url(#terminal-3512158960-line-12)">
+</text><text class="terminal-3512158960-r2" x="0" y="337.2" textLength="48.8" clip-path="url(#terminal-3512158960-line-13)">└──&#160;</text><text class="terminal-3512158960-r4" x="48.8" y="337.2" textLength="122" clip-path="url(#terminal-3512158960-line-13)">UPDATED_AT</text><text class="terminal-3512158960-r3" x="183" y="337.2" textLength="109.8" clip-path="url(#terminal-3512158960-line-13)">[NON-PII]</text><text class="terminal-3512158960-r3" x="305" y="337.2" textLength="549" clip-path="url(#terminal-3512158960-line-13)">=&#160;CUSTOMERS_ENRICHED.UPDATED_AT&#160;AS&#160;UPDATED_AT</text><text class="terminal-3512158960-r2" x="1342" y="337.2" textLength="12.2" clip-path="url(#terminal-3512158960-line-13)">
+</text>
+    </g>
+    </g>
+</svg>

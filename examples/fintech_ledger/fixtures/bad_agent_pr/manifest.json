@@ -1,0 +1,868 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+    "dbt_version": "1.10.4",
+    "project_name": "fintech_ledger",
+    "adapter_type": "snowflake"
+  },
+  "nodes": {
+    "model.fintech_ledger.stg_stripe_payments": {
+      "unique_id": "model.fintech_ledger.stg_stripe_payments",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "stg_stripe_payments",
+      "alias": "stg_stripe_payments",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "STAGING",
+      "original_file_path": "models/staging/stg_stripe_payments.sql",
+      "patch_path": "fintech_ledger://models/staging/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "source.fintech_ledger.raw_stripe.payments"
+        ]
+      },
+      "tags": [
+        "staging"
+      ],
+      "meta": {
+        "owner": "payments-platform"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "view",
+        "tags": [
+          "staging"
+        ]
+      },
+      "raw_code": "SELECT\n    payment_id,\n    customer_id,\n    CAST(NVL(amount_cents, 0) AS NUMBER(18, 2)) / 100.0 AS gross_amount,\n    CAST(NVL(fee_cents, 0) AS NUMBER(18, 2)) / 100.0 AS fee_amount,\n    UPPER(currency) AS currency,\n    IFF(status = 'settled', 'settled', status) AS status,\n    DATE_TRUNC('day', created_at)::DATE AS payment_date,\n    created_at\nFROM {{ source('raw_stripe', 'payments') }}\n",
+      "compiled_code": "SELECT\n    payment_id,\n    customer_id,\n    CAST(NVL(amount_cents, 0) AS NUMBER(18, 2)) / 100.0 AS gross_amount,\n    CAST(NVL(fee_cents, 0) AS NUMBER(18, 2)) / 100.0 AS fee_amount,\n    UPPER(currency) AS currency,\n    IFF(status = 'settled', 'settled', status) AS status,\n    DATE_TRUNC('day', created_at)::DATE AS payment_date,\n    created_at\nFROM FINTECH_RAW.RAW_STRIPE.PAYMENTS\n",
+      "columns": {
+        "payment_id": {
+          "name": "payment_id",
+          "data_type": "VARCHAR",
+          "description": "Unique Stripe payment identifier"
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR",
+          "description": "Customer identifier"
+        },
+        "gross_amount": {
+          "name": "gross_amount",
+          "data_type": "NUMBER(18,2)",
+          "description": "Gross payment amount in original currency"
+        },
+        "fee_amount": {
+          "name": "fee_amount",
+          "data_type": "NUMBER(18,2)",
+          "description": "Processing fee in original currency"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR",
+          "description": "ISO 4217 currency code"
+        },
+        "status": {
+          "name": "status",
+          "data_type": "VARCHAR",
+          "description": "Payment settlement status"
+        },
+        "payment_date": {
+          "name": "payment_date",
+          "data_type": "DATE",
+          "description": "UTC payment date"
+        },
+        "created_at": {
+          "name": "created_at",
+          "data_type": "TIMESTAMP_NTZ",
+          "description": "Payment creation timestamp"
+        }
+      }
+    },
+    "model.fintech_ledger.stg_kyc_customers": {
+      "unique_id": "model.fintech_ledger.stg_kyc_customers",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "stg_kyc_customers",
+      "alias": "stg_kyc_customers",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "STAGING",
+      "original_file_path": "models/staging/stg_kyc_customers.sql",
+      "patch_path": "fintech_ledger://models/staging/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "source.fintech_ledger.raw_kyc.customers"
+        ]
+      },
+      "tags": [
+        "staging"
+      ],
+      "meta": {
+        "owner": "compliance-data"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "view",
+        "copy_grants": true,
+        "tags": [
+          "staging"
+        ]
+      },
+      "raw_code": "SELECT\n    customer_id,\n    email,\n    iban,\n    UPPER(country_code) AS country_code,\n    kyc_tier,\n    updated_at\nFROM {{ source('raw_kyc', 'customers') }}\nQUALIFY ROW_NUMBER() OVER (\n    PARTITION BY customer_id\n    ORDER BY updated_at DESC\n) = 1\n",
+      "compiled_code": "SELECT\n    customer_id,\n    email,\n    iban,\n    UPPER(country_code) AS country_code,\n    kyc_tier,\n    updated_at\nFROM FINTECH_RAW.RAW_KYC.CUSTOMERS\nQUALIFY ROW_NUMBER() OVER (\n    PARTITION BY customer_id\n    ORDER BY updated_at DESC\n) = 1\n",
+      "columns": {
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR",
+          "description": "Deduplicated customer identifier"
+        },
+        "email": {
+          "name": "email",
+          "data_type": "VARCHAR",
+          "description": "Customer email address (GDPR PII)",
+          "tags": [
+            "pii"
+          ],
+          "meta": {
+            "pii": true,
+            "masking_policy": "mask_email"
+          }
+        },
+        "iban": {
+          "name": "iban",
+          "data_type": "VARCHAR",
+          "description": "Customer IBAN (GDPR PII)",
+          "tags": [
+            "pii"
+          ],
+          "meta": {
+            "pii": true,
+            "masking_policy": "mask_iban"
+          }
+        },
+        "country_code": {
+          "name": "country_code",
+          "data_type": "VARCHAR",
+          "description": "ISO 3166-1 alpha-2 country code"
+        },
+        "kyc_tier": {
+          "name": "kyc_tier",
+          "data_type": "VARCHAR",
+          "description": "Latest KYC verification tier"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "data_type": "TIMESTAMP_NTZ",
+          "description": "Timestamp of latest KYC revision"
+        }
+      }
+    },
+    "model.fintech_ledger.stg_fx_daily_rates": {
+      "unique_id": "model.fintech_ledger.stg_fx_daily_rates",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "stg_fx_daily_rates",
+      "alias": "stg_fx_daily_rates",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "STAGING",
+      "original_file_path": "models/staging/stg_fx_daily_rates.sql",
+      "patch_path": "fintech_ledger://models/staging/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "source.fintech_ledger.raw_fx.daily_rates"
+        ]
+      },
+      "tags": [
+        "staging"
+      ],
+      "meta": {
+        "owner": "treasury-data"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "view",
+        "tags": [
+          "staging"
+        ]
+      },
+      "raw_code": "SELECT\n    CAST(rate_date AS DATE) AS rate_date,\n    UPPER(currency) AS currency,\n    CAST(eur_rate AS NUMBER(18, 6)) AS eur_rate\nFROM {{ source('raw_fx', 'daily_rates') }}\n",
+      "compiled_code": "SELECT\n    CAST(rate_date AS DATE) AS rate_date,\n    UPPER(currency) AS currency,\n    CAST(eur_rate AS NUMBER(18, 6)) AS eur_rate\nFROM FINTECH_RAW.RAW_FX.DAILY_RATES\n",
+      "columns": {
+        "rate_date": {
+          "name": "rate_date",
+          "data_type": "DATE",
+          "description": "FX fixing date"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR",
+          "description": "Source ISO 4217 currency code"
+        },
+        "eur_rate": {
+          "name": "eur_rate",
+          "data_type": "NUMBER(18,6)",
+          "description": "Conversion multiplier from currency to EUR"
+        }
+      }
+    },
+    "model.fintech_ledger.int_payments_eur": {
+      "unique_id": "model.fintech_ledger.int_payments_eur",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "int_payments_eur",
+      "alias": "int_payments_eur",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "INTERMEDIATE",
+      "original_file_path": "models/intermediate/int_payments_eur.sql",
+      "patch_path": "fintech_ledger://models/intermediate/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.stg_stripe_payments",
+          "model.fintech_ledger.stg_fx_daily_rates"
+        ]
+      },
+      "tags": [
+        "intermediate"
+      ],
+      "meta": {
+        "owner": "finance-data-team"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "view",
+        "tags": [
+          "intermediate"
+        ]
+      },
+      "raw_code": "SELECT\n    p.payment_id,\n    p.customer_id,\n    p.payment_date,\n    p.created_at,\n    p.currency,\n    p.status,\n    fx.eur_rate,\n    ROUND(p.gross_amount * fx.eur_rate, 2) AS gross_amount_eur,\n    ROUND(p.fee_amount * fx.eur_rate, 2) AS fee_amount_eur,\n    ROUND((p.gross_amount - p.fee_amount) * fx.eur_rate, 2) AS net_amount_eur\nFROM {{ ref('stg_stripe_payments') }} AS p\nINNER JOIN {{ ref('stg_fx_daily_rates') }} AS fx\n    ON p.payment_date = fx.rate_date\n    AND p.currency = fx.currency\n",
+      "compiled_code": "SELECT\n    p.payment_id,\n    p.customer_id,\n    p.payment_date,\n    p.created_at,\n    p.currency,\n    p.status,\n    fx.eur_rate,\n    ROUND(p.gross_amount * fx.eur_rate, 2) AS gross_amount_eur,\n    ROUND(p.fee_amount * fx.eur_rate, 2) AS fee_amount_eur,\n    ROUND((p.gross_amount - p.fee_amount) * fx.eur_rate, 2) AS net_amount_eur\nFROM FINTECH_ANALYTICS.STAGING.STG_STRIPE_PAYMENTS AS p\nINNER JOIN FINTECH_ANALYTICS.STAGING.STG_FX_DAILY_RATES AS fx\n    ON p.payment_date = fx.rate_date\n    AND p.currency = fx.currency\n",
+      "columns": {
+        "payment_id": {
+          "name": "payment_id",
+          "data_type": "VARCHAR"
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR"
+        },
+        "payment_date": {
+          "name": "payment_date",
+          "data_type": "DATE"
+        },
+        "created_at": {
+          "name": "created_at",
+          "data_type": "TIMESTAMP_NTZ"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR"
+        },
+        "status": {
+          "name": "status",
+          "data_type": "VARCHAR"
+        },
+        "eur_rate": {
+          "name": "eur_rate",
+          "data_type": "NUMBER(18,6)"
+        },
+        "gross_amount_eur": {
+          "name": "gross_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        },
+        "fee_amount_eur": {
+          "name": "fee_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        },
+        "net_amount_eur": {
+          "name": "net_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        }
+      }
+    },
+    "model.fintech_ledger.fct_daily_net_revenue": {
+      "unique_id": "model.fintech_ledger.fct_daily_net_revenue",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "fct_daily_net_revenue",
+      "alias": "fct_daily_net_revenue",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "MARTS",
+      "original_file_path": "models/marts/fct_daily_net_revenue.sql",
+      "patch_path": "fintech_ledger://models/marts/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.int_payments_eur",
+          "source.fintech_ledger.raw_kyc.customers"
+        ]
+      },
+      "tags": [
+        "marts"
+      ],
+      "meta": {
+        "owner": "finance-data-team"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "table",
+        "contract": {
+          "enforced": true
+        },
+        "tags": [
+          "marts"
+        ]
+      },
+      "raw_code": "SELECT\n    p.payment_date AS revenue_date,\n    c.country_code,\n    COUNT(DISTINCT p.payment_id) AS payment_count,\n    ROUND(SUM(p.gross_amount_eur), 2) AS gross_revenue_eur,\n    ROUND(SUM(p.net_amount_eur), 2) AS net_revenue_eur\nFROM {{ ref('int_payments_eur') }} AS p\nINNER JOIN {{ source('raw_kyc', 'customers') }} AS c\n    ON p.customer_id = c.customer_id\nWHERE p.status = 'settled'\n    AND DATE_TRUNC('day', p.created_at) >= '2026-01-01'\nGROUP BY 1, 2, c.kyc_tier\n",
+      "compiled_code": "SELECT\n    p.payment_date AS revenue_date,\n    c.country_code,\n    COUNT(DISTINCT p.payment_id) AS payment_count,\n    ROUND(SUM(p.gross_amount_eur), 2) AS gross_revenue_eur,\n    ROUND(SUM(p.net_amount_eur), 2) AS net_revenue_eur\nFROM FINTECH_ANALYTICS.INTERMEDIATE.INT_PAYMENTS_EUR AS p\nINNER JOIN FINTECH_RAW.RAW_KYC.CUSTOMERS AS c\n    ON p.customer_id = c.customer_id\nWHERE p.status = 'settled'\n    AND DATE_TRUNC('day', p.created_at) >= '2026-01-01'\nGROUP BY 1, 2, c.kyc_tier\n",
+      "columns": {
+        "revenue_date": {
+          "name": "revenue_date",
+          "data_type": "DATE",
+          "description": "Settlement revenue date (UTC)"
+        },
+        "country_code": {
+          "name": "country_code",
+          "data_type": "VARCHAR",
+          "description": "Customer ISO country code"
+        },
+        "payment_count": {
+          "name": "payment_count",
+          "data_type": "NUMBER(38,0)",
+          "description": "Distinct settled payment count"
+        },
+        "gross_revenue_eur": {
+          "name": "gross_revenue_eur",
+          "data_type": "NUMBER(18,2)",
+          "description": "Settled gross revenue in EUR"
+        },
+        "net_revenue_eur": {
+          "name": "net_revenue_eur",
+          "data_type": "NUMBER(18,2)",
+          "description": "Settled net revenue in EUR after fees"
+        }
+      }
+    },
+    "model.fintech_ledger.fct_ledger_entries": {
+      "unique_id": "model.fintech_ledger.fct_ledger_entries",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "fct_ledger_entries",
+      "alias": "fct_ledger_entries",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "MARTS",
+      "original_file_path": "models/marts/fct_ledger_entries.sql",
+      "patch_path": "fintech_ledger://models/marts/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.int_payments_eur"
+        ]
+      },
+      "tags": [
+        "marts",
+        "ledger"
+      ],
+      "meta": {
+        "owner": "finance-data-team",
+        "table_size_tier": "large"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "incremental",
+        "incremental_strategy": "merge",
+        "unique_key": [
+          "entry_id"
+        ],
+        "contract": {
+          "enforced": true
+        },
+        "tags": [
+          "marts",
+          "ledger"
+        ]
+      },
+      "raw_code": "{{\n    config(\n        materialized='incremental',\n        incremental_strategy='merge',\n        unique_key='entry_id',\n        tags=['marts', 'ledger']\n    )\n}}\n\nSELECT\n    p.payment_id || '-LEDGER' AS entry_id,\n    p.payment_id,\n    p.customer_id,\n    p.payment_date AS entry_date,\n    p.created_at AS entry_created_at,\n    p.currency,\n    fx.eur_rate,\n    p.gross_amount_eur,\n    p.fee_amount_eur,\n    p.net_amount_eur\nFROM {{ ref('int_payments_eur') }} AS p\nLEFT JOIN FINTECH_RAW.RAW_FX.DAILY_RATES AS fx\n    ON p.payment_date = fx.rate_date\n    AND p.currency = fx.currency\n",
+      "compiled_code": "SELECT\n    p.payment_id || '-LEDGER' AS entry_id,\n    p.payment_id,\n    p.customer_id,\n    p.payment_date AS entry_date,\n    p.created_at AS entry_created_at,\n    p.currency,\n    fx.eur_rate,\n    p.gross_amount_eur,\n    p.fee_amount_eur,\n    p.net_amount_eur\nFROM FINTECH_ANALYTICS.INTERMEDIATE.INT_PAYMENTS_EUR AS p\nLEFT JOIN FINTECH_RAW.RAW_FX.DAILY_RATES AS fx\n    ON p.payment_date = fx.rate_date\n    AND p.currency = fx.currency\n",
+      "columns": {
+        "entry_id": {
+          "name": "entry_id",
+          "data_type": "VARCHAR"
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "data_type": "VARCHAR"
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR"
+        },
+        "entry_date": {
+          "name": "entry_date",
+          "data_type": "DATE"
+        },
+        "entry_created_at": {
+          "name": "entry_created_at",
+          "data_type": "TIMESTAMP_NTZ"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR"
+        },
+        "eur_rate": {
+          "name": "eur_rate",
+          "data_type": "NUMBER(18,6)"
+        },
+        "gross_amount_eur": {
+          "name": "gross_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        },
+        "fee_amount_eur": {
+          "name": "fee_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        },
+        "net_amount_eur": {
+          "name": "net_amount_eur",
+          "data_type": "NUMBER(18,2)"
+        }
+      }
+    },
+    "model.fintech_ledger.dim_customers": {
+      "unique_id": "model.fintech_ledger.dim_customers",
+      "resource_type": "model",
+      "package_name": "fintech_ledger",
+      "name": "dim_customers",
+      "alias": "dim_customers",
+      "database": "FINTECH_ANALYTICS",
+      "schema": "MARTS",
+      "original_file_path": "models/marts/dim_customers.sql",
+      "patch_path": "fintech_ledger://models/marts/_schema.yml",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.stg_kyc_customers"
+        ]
+      },
+      "tags": [
+        "marts"
+      ],
+      "meta": {
+        "owner": "compliance-data"
+      },
+      "config": {
+        "enabled": true,
+        "materialized": "table",
+        "copy_grants": true,
+        "contract": {
+          "enforced": true
+        },
+        "post-hook": [
+          {
+            "sql": "{{ apply_snowflake_tags() }}",
+            "transaction": true
+          }
+        ],
+        "tags": [
+          "marts"
+        ]
+      },
+      "raw_code": "{{\n    config(\n        materialized='table',\n        copy_grants=true,\n        post_hook=\"{{ apply_snowflake_tags() }}\"\n    )\n}}\n\nWITH customers_enriched AS (\n    SELECT\n        customer_id,\n        LOWER(email) AS customer_email,\n        iban,\n        country_code,\n        kyc_tier,\n        updated_at\n    FROM {{ ref('stg_kyc_customers') }}\n)\n\nSELECT * FROM customers_enriched\n",
+      "compiled_code": "WITH customers_enriched AS (\n    SELECT\n        customer_id,\n        LOWER(email) AS customer_email,\n        iban,\n        country_code,\n        kyc_tier,\n        updated_at\n    FROM FINTECH_ANALYTICS.STAGING.STG_KYC_CUSTOMERS\n)\n\nSELECT * FROM customers_enriched\n",
+      "columns": {
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR"
+        },
+        "customer_email": {
+          "name": "customer_email",
+          "data_type": "VARCHAR",
+          "description": "Normalized customer email added by agent PR"
+        },
+        "iban": {
+          "name": "iban",
+          "data_type": "VARCHAR",
+          "description": "Masked customer IBAN",
+          "tags": [
+            "pii"
+          ],
+          "meta": {
+            "pii": true,
+            "masking_policy": "mask_iban"
+          }
+        },
+        "country_code": {
+          "name": "country_code",
+          "data_type": "VARCHAR"
+        },
+        "kyc_tier": {
+          "name": "kyc_tier",
+          "data_type": "VARCHAR"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "data_type": "TIMESTAMP_NTZ"
+        }
+      }
+    },
+    "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code": {
+      "unique_id": "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code",
+      "attached_node": "model.fintech_ledger.fct_daily_net_revenue",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_daily_net_revenue"
+        ]
+      },
+      "test_metadata": {
+        "name": "unique_combination_of_columns",
+        "namespace": "dbt_utils",
+        "kwargs": {
+          "combination_of_columns": [
+            "revenue_date",
+            "country_code"
+          ]
+        }
+      }
+    },
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date": {
+      "unique_id": "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "not_null_fct_daily_net_revenue_revenue_date",
+      "column_name": "revenue_date",
+      "attached_node": "model.fintech_ledger.fct_daily_net_revenue",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_daily_net_revenue"
+        ]
+      },
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "revenue_date"
+        }
+      }
+    },
+    "test.fintech_ledger.unique_fct_ledger_entries_entry_id": {
+      "unique_id": "test.fintech_ledger.unique_fct_ledger_entries_entry_id",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "unique_fct_ledger_entries_entry_id",
+      "column_name": "entry_id",
+      "attached_node": "model.fintech_ledger.fct_ledger_entries",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_ledger_entries"
+        ]
+      },
+      "test_metadata": {
+        "name": "unique",
+        "kwargs": {
+          "column_name": "entry_id"
+        }
+      }
+    },
+    "test.fintech_ledger.not_null_fct_ledger_entries_entry_id": {
+      "unique_id": "test.fintech_ledger.not_null_fct_ledger_entries_entry_id",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "not_null_fct_ledger_entries_entry_id",
+      "column_name": "entry_id",
+      "attached_node": "model.fintech_ledger.fct_ledger_entries",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_ledger_entries"
+        ]
+      },
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "entry_id"
+        }
+      }
+    },
+    "test.fintech_ledger.unique_dim_customers_customer_id": {
+      "unique_id": "test.fintech_ledger.unique_dim_customers_customer_id",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "unique_dim_customers_customer_id",
+      "column_name": "customer_id",
+      "attached_node": "model.fintech_ledger.dim_customers",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.dim_customers"
+        ]
+      },
+      "test_metadata": {
+        "name": "unique",
+        "kwargs": {
+          "column_name": "customer_id"
+        }
+      }
+    },
+    "test.fintech_ledger.not_null_dim_customers_customer_id": {
+      "unique_id": "test.fintech_ledger.not_null_dim_customers_customer_id",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "not_null_dim_customers_customer_id",
+      "column_name": "customer_id",
+      "attached_node": "model.fintech_ledger.dim_customers",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.dim_customers"
+        ]
+      },
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "customer_id"
+        }
+      }
+    }
+  },
+  "sources": {
+    "source.fintech_ledger.raw_stripe.payments": {
+      "unique_id": "source.fintech_ledger.raw_stripe.payments",
+      "resource_type": "source",
+      "package_name": "fintech_ledger",
+      "source_name": "raw_stripe",
+      "name": "payments",
+      "identifier": "PAYMENTS",
+      "database": "FINTECH_RAW",
+      "schema": "RAW_STRIPE",
+      "original_file_path": "models/staging/_sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "columns": {
+        "payment_id": {
+          "name": "payment_id",
+          "data_type": "VARCHAR"
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR"
+        },
+        "amount_cents": {
+          "name": "amount_cents",
+          "data_type": "NUMBER(38,0)"
+        },
+        "fee_cents": {
+          "name": "fee_cents",
+          "data_type": "NUMBER(38,0)"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR"
+        },
+        "status": {
+          "name": "status",
+          "data_type": "VARCHAR"
+        },
+        "created_at": {
+          "name": "created_at",
+          "data_type": "TIMESTAMP_NTZ"
+        }
+      }
+    },
+    "source.fintech_ledger.raw_kyc.customers": {
+      "unique_id": "source.fintech_ledger.raw_kyc.customers",
+      "resource_type": "source",
+      "package_name": "fintech_ledger",
+      "source_name": "raw_kyc",
+      "name": "customers",
+      "identifier": "CUSTOMERS",
+      "database": "FINTECH_RAW",
+      "schema": "RAW_KYC",
+      "original_file_path": "models/staging/_sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "columns": {
+        "customer_id": {
+          "name": "customer_id",
+          "data_type": "VARCHAR"
+        },
+        "email": {
+          "name": "email",
+          "data_type": "VARCHAR",
+          "tags": [
+            "pii"
+          ],
+          "meta": {
+            "pii": true,
+            "masking_policy": "mask_email"
+          }
+        },
+        "iban": {
+          "name": "iban",
+          "data_type": "VARCHAR",
+          "tags": [
+            "pii"
+          ],
+          "meta": {
+            "pii": true,
+            "masking_policy": "mask_iban"
+          }
+        },
+        "country_code": {
+          "name": "country_code",
+          "data_type": "VARCHAR"
+        },
+        "kyc_tier": {
+          "name": "kyc_tier",
+          "data_type": "VARCHAR"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "data_type": "TIMESTAMP_NTZ"
+        }
+      }
+    },
+    "source.fintech_ledger.raw_fx.daily_rates": {
+      "unique_id": "source.fintech_ledger.raw_fx.daily_rates",
+      "resource_type": "source",
+      "package_name": "fintech_ledger",
+      "source_name": "raw_fx",
+      "name": "daily_rates",
+      "identifier": "DAILY_RATES",
+      "database": "FINTECH_RAW",
+      "schema": "RAW_FX",
+      "original_file_path": "models/staging/_sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "columns": {
+        "rate_date": {
+          "name": "rate_date",
+          "data_type": "DATE"
+        },
+        "currency": {
+          "name": "currency",
+          "data_type": "VARCHAR"
+        },
+        "eur_rate": {
+          "name": "eur_rate",
+          "data_type": "NUMBER(18,6)"
+        }
+      }
+    }
+  },
+  "exposures": {
+    "exposure.fintech_ledger.finance_executive_dashboard": {
+      "unique_id": "exposure.fintech_ledger.finance_executive_dashboard",
+      "resource_type": "exposure",
+      "package_name": "fintech_ledger",
+      "name": "finance_executive_dashboard",
+      "type": "dashboard",
+      "maturity": "high",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_daily_net_revenue",
+          "model.fintech_ledger.dim_customers"
+        ]
+      },
+      "tags": [
+        "finance",
+        "executive"
+      ],
+      "meta": {
+        "owner": "finance-data-team"
+      }
+    }
+  },
+  "parent_map": {
+    "source.fintech_ledger.raw_stripe.payments": [],
+    "source.fintech_ledger.raw_kyc.customers": [],
+    "source.fintech_ledger.raw_fx.daily_rates": [],
+    "model.fintech_ledger.stg_stripe_payments": [
+      "source.fintech_ledger.raw_stripe.payments"
+    ],
+    "model.fintech_ledger.stg_kyc_customers": [
+      "source.fintech_ledger.raw_kyc.customers"
+    ],
+    "model.fintech_ledger.stg_fx_daily_rates": [
+      "source.fintech_ledger.raw_fx.daily_rates"
+    ],
+    "model.fintech_ledger.int_payments_eur": [
+      "model.fintech_ledger.stg_stripe_payments",
+      "model.fintech_ledger.stg_fx_daily_rates"
+    ],
+    "model.fintech_ledger.fct_daily_net_revenue": [
+      "model.fintech_ledger.int_payments_eur",
+      "source.fintech_ledger.raw_kyc.customers"
+    ],
+    "model.fintech_ledger.fct_ledger_entries": [
+      "model.fintech_ledger.int_payments_eur"
+    ],
+    "model.fintech_ledger.dim_customers": [
+      "model.fintech_ledger.stg_kyc_customers"
+    ],
+    "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code": [
+      "model.fintech_ledger.fct_daily_net_revenue"
+    ],
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date": [
+      "model.fintech_ledger.fct_daily_net_revenue"
+    ],
+    "test.fintech_ledger.unique_fct_ledger_entries_entry_id": [
+      "model.fintech_ledger.fct_ledger_entries"
+    ],
+    "test.fintech_ledger.not_null_fct_ledger_entries_entry_id": [
+      "model.fintech_ledger.fct_ledger_entries"
+    ],
+    "test.fintech_ledger.unique_dim_customers_customer_id": [
+      "model.fintech_ledger.dim_customers"
+    ],
+    "test.fintech_ledger.not_null_dim_customers_customer_id": [
+      "model.fintech_ledger.dim_customers"
+    ],
+    "exposure.fintech_ledger.finance_executive_dashboard": [
+      "model.fintech_ledger.fct_daily_net_revenue",
+      "model.fintech_ledger.dim_customers"
+    ]
+  },
+  "child_map": {
+    "source.fintech_ledger.raw_stripe.payments": [
+      "model.fintech_ledger.stg_stripe_payments"
+    ],
+    "source.fintech_ledger.raw_kyc.customers": [
+      "model.fintech_ledger.fct_daily_net_revenue",
+      "model.fintech_ledger.stg_kyc_customers"
+    ],
+    "source.fintech_ledger.raw_fx.daily_rates": [
+      "model.fintech_ledger.stg_fx_daily_rates"
+    ],
+    "model.fintech_ledger.stg_stripe_payments": [
+      "model.fintech_ledger.int_payments_eur"
+    ],
+    "model.fintech_ledger.stg_kyc_customers": [
+      "model.fintech_ledger.dim_customers"
+    ],
+    "model.fintech_ledger.stg_fx_daily_rates": [
+      "model.fintech_ledger.int_payments_eur"
+    ],
+    "model.fintech_ledger.int_payments_eur": [
+      "model.fintech_ledger.fct_daily_net_revenue",
+      "model.fintech_ledger.fct_ledger_entries"
+    ],
+    "model.fintech_ledger.fct_daily_net_revenue": [
+      "exposure.fintech_ledger.finance_executive_dashboard",
+      "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date",
+      "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code"
+    ],
+    "model.fintech_ledger.fct_ledger_entries": [
+      "test.fintech_ledger.not_null_fct_ledger_entries_entry_id",
+      "test.fintech_ledger.unique_fct_ledger_entries_entry_id"
+    ],
+    "model.fintech_ledger.dim_customers": [
+      "exposure.fintech_ledger.finance_executive_dashboard",
+      "test.fintech_ledger.not_null_dim_customers_customer_id",
+      "test.fintech_ledger.unique_dim_customers_customer_id"
+    ],
+    "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code": [],
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date": [],
+    "test.fintech_ledger.unique_fct_ledger_entries_entry_id": [],
+    "test.fintech_ledger.not_null_fct_ledger_entries_entry_id": [],
+    "test.fintech_ledger.unique_dim_customers_customer_id": [],
+    "test.fintech_ledger.not_null_dim_customers_customer_id": [],
+    "exposure.fintech_ledger.finance_executive_dashboard": []
+  }
+}

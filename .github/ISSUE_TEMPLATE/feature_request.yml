@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a rule, integration or workflow improvement.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the current workflow and what it misses.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Show how the change could work offline without Snowflake credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example and alternatives
+      description: Include synthetic SQL or YAML, expected findings and any workarounds. Omit secrets and personal data.

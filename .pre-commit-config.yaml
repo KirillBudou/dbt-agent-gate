@@ -1,0 +1,31 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint
+        entry: uv run --locked --no-sync ruff check
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Ruff formatting
+        entry: uv run --locked --no-sync ruff format --check
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: Strict type checking
+        entry: uv run --locked --no-sync mypy src tests scripts
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: rules-docs
+        name: Check rule reference
+        entry: uv run --locked --no-sync python scripts/generate_rules_docs.py --check
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: portfolio-assets
+        name: Check portfolio assets
+        entry: uv run --locked --no-sync python scripts/generate_portfolio_assets.py --check
+        language: system
+        pass_filenames: false
+        always_run: true

@@ -1,0 +1,291 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+    "dbt_version": "1.10.1",
+    "project_name": "shop",
+    "adapter_type": "snowflake"
+  },
+  "nodes": {
+    "model.shop.stg_orders": {
+      "unique_id": "model.shop.stg_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "stg_orders",
+      "database": "warehouse",
+      "schema": "stage",
+      "original_file_path": ".\\models\\staging\\stg_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "source.shop.raw.orders",
+          "model.vendor.orders"
+        ]
+      },
+      "tags": [
+        "shared",
+        "declared"
+      ],
+      "meta": {
+        "owner": "declared",
+        "domain": "orders"
+      },
+      "config": {
+        "tags": [
+          "shared",
+          "nested"
+        ],
+        "meta": {
+          "owner": "nested",
+          "tier": "restricted"
+        },
+        "materialized": "incremental",
+        "incremental_strategy": "microbatch",
+        "event_time": "ordered_at",
+        "post-hook": "call once()",
+        "post_hook": [
+          "call once()"
+        ],
+        "pre-hook": {
+          "sql": "call before()",
+          "transaction": false
+        },
+        "pre_hook": "call before()"
+      },
+      "patch_path": "shop://.\\models\\staging\\schema.yml",
+      "raw_code": "select * from {{ source('raw', 'orders') }}",
+      "compiled_code": null,
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "tags": [
+            "shared",
+            "declared"
+          ],
+          "meta": {
+            "owner": "declared",
+            "domain": "orders"
+          },
+          "config": {
+            "tags": [
+              "shared",
+              "nested"
+            ],
+            "meta": {
+              "owner": "nested",
+              "tier": "restricted"
+            }
+          }
+        },
+        "ordered_at": {
+          "name": "ordered_at",
+          "tags": [],
+          "meta": {},
+          "config": {
+            "tags": [
+              "shared",
+              "nested"
+            ],
+            "meta": {
+              "owner": "nested",
+              "tier": "restricted"
+            }
+          }
+        }
+      }
+    },
+    "model.vendor.orders": {
+      "unique_id": "model.vendor.orders",
+      "resource_type": "model",
+      "package_name": "vendor",
+      "name": "orders",
+      "database": "vendor_db",
+      "schema": "raw",
+      "original_file_path": "models/orders.sql",
+      "depends_on": {
+        "nodes": []
+      },
+      "alias": "orders"
+    },
+    "model.shop.recent_orders": {
+      "unique_id": "model.shop.recent_orders",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "recent_orders",
+      "database": "warehouse",
+      "schema": "archive",
+      "original_file_path": "models/recent_orders.sql",
+      "depends_on": {
+        "nodes": [
+          "model.shop.stg_orders"
+        ]
+      },
+      "alias": "orders",
+      "tags": [],
+      "meta": {},
+      "config": {
+        "tags": [
+          "shared",
+          "nested"
+        ],
+        "meta": {
+          "owner": "nested",
+          "tier": "restricted"
+        }
+      }
+    },
+    "model.shop.quoted": {
+      "unique_id": "model.shop.quoted",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "quoted",
+      "database": "warehouse",
+      "schema": "\"Ops\"",
+      "original_file_path": "models/quoted.sql",
+      "depends_on": {
+        "nodes": []
+      },
+      "alias": "\"Order\"\"Line\"",
+      "columns": {
+        "\"ItemKey\"": {
+          "name": "\"ItemKey\""
+        }
+      }
+    },
+    "model.shop.inactive": {
+      "unique_id": "model.shop.inactive",
+      "resource_type": "model",
+      "package_name": "shop",
+      "name": "inactive",
+      "database": "warehouse",
+      "schema": "stage",
+      "original_file_path": "models/inactive.sql",
+      "depends_on": {
+        "nodes": []
+      },
+      "config": {
+        "enabled": false
+      }
+    },
+    "test.shop.inactive": {
+      "unique_id": "test.shop.inactive",
+      "resource_type": "test",
+      "package_name": "shop",
+      "name": "inactive",
+      "config": {
+        "enabled": false
+      }
+    }
+  },
+  "sources": {
+    "source.shop.raw.orders": {
+      "unique_id": "source.shop.raw.orders",
+      "resource_type": "source",
+      "package_name": "shop",
+      "name": "orders",
+      "database": "warehouse",
+      "schema": "raw",
+      "original_file_path": ".\\models\\sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "source_name": "raw",
+      "tags": [
+        "shared",
+        "declared"
+      ],
+      "meta": {
+        "owner": "declared",
+        "domain": "orders"
+      },
+      "config": {
+        "tags": [
+          "shared",
+          "nested"
+        ],
+        "meta": {
+          "owner": "nested",
+          "tier": "restricted"
+        }
+      },
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "tags": [
+            "shared",
+            "declared"
+          ],
+          "meta": {
+            "owner": "declared",
+            "domain": "orders"
+          },
+          "config": {
+            "tags": [
+              "shared",
+              "nested"
+            ],
+            "meta": {
+              "owner": "nested",
+              "tier": "restricted"
+            }
+          }
+        }
+      }
+    },
+    "source.shop.raw.unused": {
+      "unique_id": "source.shop.raw.unused",
+      "resource_type": "source",
+      "package_name": "shop",
+      "name": "unused",
+      "database": "warehouse",
+      "schema": "raw",
+      "original_file_path": "models/sources.yml",
+      "depends_on": {
+        "nodes": []
+      },
+      "source_name": "raw",
+      "config": {
+        "enabled": false
+      }
+    }
+  },
+  "exposures": {
+    "exposure.shop.sales": {
+      "unique_id": "exposure.shop.sales",
+      "resource_type": "exposure",
+      "package_name": "shop",
+      "name": "sales",
+      "type": "report",
+      "depends_on": {
+        "nodes": [
+          "model.shop.stg_orders"
+        ]
+      },
+      "tags": [
+        "shared",
+        "declared"
+      ],
+      "meta": {
+        "owner": "declared",
+        "domain": "orders"
+      },
+      "config": {
+        "tags": [
+          "shared",
+          "nested"
+        ],
+        "meta": {
+          "owner": "nested",
+          "tier": "restricted"
+        }
+      }
+    },
+    "exposure.shop.inactive": {
+      "unique_id": "exposure.shop.inactive",
+      "resource_type": "exposure",
+      "package_name": "shop",
+      "name": "inactive",
+      "config": {
+        "enabled": false
+      }
+    }
+  }
+}
