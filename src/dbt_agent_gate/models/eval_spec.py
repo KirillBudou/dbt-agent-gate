@@ -1,14 +1,47 @@
 """Offline golden-query suite schema and YAML loader."""
 
+import math
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 
 class EvalConfigError(Exception):
     """The suite could not be read or validated."""
+
+
+class _DecimalSafeLoader(yaml.SafeLoader):
+    def construct_decimal(self, node: yaml.ScalarNode) -> Decimal | float:
+        value = self.construct_scalar(node).replace("_", "")
+        try:
+            if ":" not in value:
+                return Decimal(value)
+            with localcontext() as ctx:
+                # Each base-60 component adds at most two integer digits.
+                parts = value.lstrip("+-").split(":")
+                ctx.prec = max(ctx.prec, len(value) + len(parts))
+                total = Decimal(0)
+                for part in parts:
+                    total = total * 60 + Decimal(part)
+                return -total if value.startswith("-") else total
+        except InvalidOperation:
+            return super().construct_yaml_float(node)
+
+
+_FLOAT_TAG = "tag:yaml.org,2002:float"
+_DecimalSafeLoader.add_constructor(_FLOAT_TAG, _DecimalSafeLoader.construct_decimal)
 
 
 class _Spec(BaseModel):
@@ -16,6 +49,23 @@ class _Spec(BaseModel):
 
 
 _FilePath = Annotated[str, Field(pattern=r"\S")]
+
+
+def _inline_value(value: Any, info: ValidationInfo) -> Any:
+    # Untyped row cells cannot recover a Decimal from its JSON string representation.
+    # Keep the original YAML float behavior for fixture and snapshot data.
+    if not info.context or not info.context.get("from_yaml"):
+        return value
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, list):
+        return [_inline_value(item, info) for item in value]
+    if isinstance(value, dict):
+        return {key: _inline_value(item, info) for key, item in value.items()}
+    return value
+
+
+_InlineRow = dict[str, Annotated[Any, BeforeValidator(_inline_value)]]
 
 
 class _Fixture(_Spec):
@@ -39,9 +89,57 @@ class JsonFixtureSpec(_Fixture):
     path: _FilePath
 
 
+def _fixed_point_columns(types: Any) -> set[str]:
+    if not isinstance(types, dict):
+        return set()
+    return {
+        str(col).lower()
+        for col, decl in types.items()
+        if isinstance(decl, str)
+        and decl.strip().upper().startswith(("DECIMAL", "NUMERIC", "NUMBER"))
+    }
+
+
+def _inline_fixture_value(value: Any, *, preserve_decimal: bool) -> Any:
+    if isinstance(value, Decimal):
+        if preserve_decimal and value.is_finite():
+            as_float = float(value)
+            if not math.isfinite(as_float) or Decimal(str(as_float)) != value:
+                return str(value)
+            return as_float
+        return float(value)
+    if isinstance(value, list):
+        return [_inline_fixture_value(item, preserve_decimal=False) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _inline_fixture_value(item, preserve_decimal=False) for key, item in value.items()
+        }
+    return value
+
+
 class InlineFixtureSpec(_Fixture):
     format: Literal["inline"]
     rows: tuple[dict[str, Any], ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_yaml_inline_rows(cls, data: Any, info: ValidationInfo) -> Any:
+        if not isinstance(data, dict) or not info.context or not info.context.get("from_yaml"):
+            return data
+        rows = data.get("rows")
+        if not isinstance(rows, (list, tuple)):
+            return data
+        fixed_cols = _fixed_point_columns(data.get("types"))
+        coerced = [
+            {
+                k: _inline_fixture_value(v, preserve_decimal=str(k).lower() in fixed_cols)
+                for k, v in row.items()
+            }
+            if isinstance(row, dict)
+            else row
+            for row in rows
+        ]
+        return {**data, "rows": coerced}
 
 
 FixtureSpec = Annotated[
@@ -74,15 +172,15 @@ class _Assertion(_Spec):
 
 
 class _Tolerance(_Assertion):
-    abs_tol: float = Field(default=0.0, ge=0)
-    rel_tol: float = Field(default=0.0, ge=0)
+    abs_tol: Decimal = Field(default=Decimal(0), ge=0)
+    rel_tol: Decimal = Field(default=Decimal(0), ge=0)
 
 
 class MetricToleranceAssertion(_Tolerance):
     type: Literal["metric_tolerance"]
     model: str
     query: str
-    expected: float | int
+    expected: Decimal
 
 
 class GrainInvariantAssertion(_Assertion):
@@ -114,7 +212,7 @@ class RowsetSnapshotAssertion(_Assertion):
     type: Literal["rowset_snapshot"]
     model: str
     expected_file: _FilePath | None = None
-    expected_rows: tuple[dict[str, Any], ...] | None = None
+    expected_rows: tuple[_InlineRow, ...] | None = None
     order_sensitive: bool = False
     float_decimals: int | None = Field(default=2, ge=0)
     ignore_columns: tuple[str, ...] = ()
@@ -164,6 +262,13 @@ class EvalSuite(_Spec):
     fixtures: dict[str, FixtureSpec] = Field(default_factory=dict)
     assertions: tuple[AssertionSpec, ...] = ()
 
+    @field_validator("query_timeout_seconds", mode="before")
+    @classmethod
+    def decimal_timeout(cls, value: object) -> object:
+        if isinstance(value, Decimal) and value.is_finite():
+            return float(value)
+        return value
+
     @field_validator("version", mode="before")
     @classmethod
     def integer_version(cls, value: object) -> object:
@@ -183,6 +288,8 @@ class EvalSuite(_Spec):
 
 def load_eval_suite(path: Path) -> EvalSuite:
     try:
-        return EvalSuite.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        text = path.read_text(encoding="utf-8")
+        data = yaml.load(text, Loader=_DecimalSafeLoader)  # noqa: S506 - SafeLoader subclass
+        return EvalSuite.model_validate(data, context={"from_yaml": True})
     except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
         raise EvalConfigError(f"Cannot load eval suite {path}: {exc}") from exc

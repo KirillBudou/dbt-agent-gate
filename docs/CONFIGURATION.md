@@ -145,7 +145,7 @@ before replacing lists.
 | Fields | Meaning |
 | --- | --- |
 | `pii_tags`, `pii_meta_keys` | Sensitive column tags and accepted values per metadata key. An empty list matches a truthy value, as for `gdpr_category`. |
-| `masking_meta_keys`, `masking_tags` | Policy or tag declarations such as `masking_policy` and `masked`. |
+| `masking_meta_keys`, `masking_tags` | Policy or tag declarations such as `masking_policy` and `masked`. Only tags matching `masking_tags` count as masking evidence in `ALTER TABLE ... MODIFY COLUMN ... SET TAG` post-hooks for PII-001/PII-002 (PII-003 also accepts `pii_tags`). Direct `SET MASKING POLICY` hooks always count. |
 | `masking_hook_macros` | Recognized masking hooks, including `apply_masking_policy`. |
 | `anonymization_functions` | Recognized SQL transforms such as `SHA2`. Review this list against your policy. |
 | `heuristic_column_patterns` | Regular expressions for potentially sensitive names such as email and IBAN. Invalid patterns fail configuration loading. |

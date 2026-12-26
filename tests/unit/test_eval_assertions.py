@@ -1,6 +1,8 @@
 """End-to-end offline evals, including the fanout regression and isolated failures."""
 
 import json
+from decimal import Decimal
+from itertools import permutations
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -29,6 +31,7 @@ from dbt_agent_gate.models.eval_spec import (
     EvalConfigError,
     EvalSuite,
     InlineFixtureSpec,
+    MetricToleranceAssertion,
     ParquetFixtureSpec,
     RowsetSnapshotAssertion,
     load_eval_suite,
@@ -223,17 +226,68 @@ def test_duckdb_collision_guard_includes_fixture_and_default_schema() -> None:
         {
             "nodes": {
                 STG: {"alias": "orders", "schema": "main"},
-                MART: {"alias": "orders", "raw_code": "select 2 as id"},
+                MART: {
+                    "alias": "orders",
+                    "raw_code": "select 2 as id",
+                    "depends_on": {"nodes": [STG]},
+                },
             }
         }
     )
     suite = _suite(
         _metric("select id from {{ target }}", 2, model=MART),
-        _metric("select id from {{ target }}", 1, model=STG),
         fixtures={STG: {"format": "inline", "rows": [{"id": 1}]}},
     )
-    with pytest.raises(EvalConfigError, match=r"DuckDB relation collision.*MAIN\.ORDERS"):
+    with pytest.raises(EvalConfigError, match=r"DuckDB relation collision.*MAIN\.ORDERS") as error:
         DuckDBEvalRunner().run(graph, suite, suite_dir=BASE)
+    assert str(error.value) == (
+        f'DuckDB relation collision: {MART} (ORDERS), {STG} (MAIN.ORDERS) map to "main"."orders"'
+    )
+
+
+def test_same_fqn_collision_precedes_assertions_in_either_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = {"schema": "main", "alias": "orders"}
+    graph = parse_manifest_data(
+        {
+            "nodes": {
+                STG: {**shared, "raw_code": "select 1 as id"},
+                MART: {**shared, "raw_code": "select 2 as id"},
+            }
+        }
+    )
+    evaluate = Mock()
+    monkeypatch.setattr("dbt_agent_gate.evals.runner._evaluate", evaluate)
+    cases = [_metric("select id from {{ target }}", model=uid, id=uid) for uid in (STG, MART)]
+    for order in (cases, cases[::-1]):
+        with pytest.raises(EvalConfigError) as error:
+            DuckDBEvalRunner().run(graph, _suite(*order), suite_dir=BASE)
+        assert str(error.value) == (
+            f'DuckDB relation collision: {MART}, {STG} (MAIN.ORDERS) map to "main"."orders"'
+        )
+    evaluate.assert_not_called()
+
+
+def test_collision_lists_all_owners_before_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    owners = ("model.shop.a", "model.shop.b", "model.shop.c")
+    shared = {"schema": "main", "alias": "orders", "raw_code": "select 1 as id"}
+    graph = parse_manifest_data({"nodes": dict.fromkeys(owners, shared)})
+    fixtures = {owners[0]: {"format": "inline", "rows": [{"id": 1}]}}
+    load_fixture = Mock()
+    ensure_namespace = Mock()
+    monkeypatch.setattr("dbt_agent_gate.evals.runner.load_fixture_into_duckdb", load_fixture)
+    monkeypatch.setattr("dbt_agent_gate.evals.runner.ensure_namespace", ensure_namespace)
+    cases = [_metric("select id from {{ target }}", model=uid, id=uid) for uid in owners]
+    for order in permutations(cases):
+        with pytest.raises(EvalConfigError) as error:
+            DuckDBEvalRunner().run(graph, _suite(*order, fixtures=fixtures), suite_dir=BASE)
+        assert str(error.value) == (
+            "DuckDB relation collision: model.shop.a, model.shop.b, model.shop.c "
+            '(MAIN.ORDERS) map to "main"."orders"'
+        )
+    load_fixture.assert_not_called()
+    ensure_namespace.assert_not_called()
 
 
 def test_python_model_evaluation_requires_a_fixture() -> None:
@@ -447,6 +501,178 @@ def test_null_grain_and_bounds() -> None:
     result = DuckDBEvalRunner().run(_single("select NULL as id"), suite, suite_dir=BASE)
     assert [r.passed for r in result.results] == [False, True, False, False, False]
     assert result.findings[0].metadata["null_count"] == 1
+
+
+def test_yaml_decimal_metric_detects_one_cent(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.yml"
+    path.write_text(
+        """name: cents
+query_timeout_seconds: 30.0
+assertions:
+  - id: drift
+    type: metric_tolerance
+    model: mart
+    query: SELECT amount FROM {{ target }}
+    expected: 100000000000000.01
+  - id: exact
+    type: metric_tolerance
+    model: mart
+    query: SELECT amount FROM {{ target }}
+    expected: 100000000000000.02
+""",
+        encoding="utf-8",
+    )
+    suite = load_eval_suite(path)
+    assert isinstance(suite.query_timeout_seconds, float) and suite.query_timeout_seconds == 30.0
+    assert EvalSuite.model_validate_json(suite.model_dump_json()) == suite
+    graph = _single("SELECT 100000000000000.02::DECIMAL(19,2) AS amount")
+    run = DuckDBEvalRunner().run(graph, suite, suite_dir=tmp_path)
+    drift, exact = run.results
+    assert isinstance(drift.expected, Decimal) and drift.expected == Decimal("100000000000000.01")
+    assert drift.actual == Decimal("100000000000000.02")
+    assert not drift.passed and exact.passed
+    assert drift.delta["abs_delta"] == 0.01
+    assert json.loads(run.model_dump_json())["findings"][0]["metadata"]["abs_delta"] == 0.01
+
+
+def test_yaml_inline_numbers_round_trip_as_numbers(tmp_path: Path) -> None:
+    path = tmp_path / "inline.yml"
+    path.write_text(
+        """name: inline
+fixtures:
+  mart:
+    format: inline
+    rows: [{amount: 1.25, code: 1e3}, {amount: 2.5, code: 1e-4}]
+assertions:
+  - id: snapshot
+    type: rowset_snapshot
+    model: mart
+    expected_rows: [{amount: 1.25, code: 1e3}, {amount: 2.5, code: 1e-4}]
+""",
+        encoding="utf-8",
+    )
+    suite = load_eval_suite(path)
+    assert EvalSuite.model_validate_json(suite.model_dump_json()) == suite
+    rows = ({"amount": 1.25, "code": "1e3"}, {"amount": 2.5, "code": "1e-4"})
+    fixture = suite.fixtures["mart"]
+    (snapshot,) = suite.assertions
+    assert isinstance(fixture, InlineFixtureSpec) and fixture.rows == rows
+    assert isinstance(snapshot, RowsetSnapshotAssertion) and snapshot.expected_rows == rows
+
+
+@pytest.mark.parametrize(
+    ("scalar", "expected"),
+    [
+        ("1e-4", "0.0001"),
+        ("1e3", "1000"),
+        ("-.5", "-0.5"),
+        ("1:02.123456789012345678", "62.123456789012345678"),
+        ("-1:02:03.12345678901234567890123456789", "-3723.12345678901234567890123456789"),
+    ],
+)
+def test_yaml_exact_decimal_metrics(tmp_path: Path, scalar: str, expected: str) -> None:
+    path = tmp_path / "metrics.yml"
+    path.write_text(
+        f"""name: metrics
+assertions:
+  - id: exact
+    type: metric_tolerance
+    model: mart
+    query: SELECT 1
+    expected: {scalar}
+    abs_tol: 1e-4
+    rel_tol: 1.0e-4
+""",
+        encoding="utf-8",
+    )
+    (case,) = load_eval_suite(path).assertions
+    assert isinstance(case, MetricToleranceAssertion)
+    assert isinstance(case.expected, Decimal) and case.expected == Decimal(expected)
+    assert case.abs_tol == case.rel_tol == Decimal("0.0001")
+
+
+def test_extreme_decimal_deltas_and_overflow(tmp_path: Path) -> None:
+    path = tmp_path / "large.yml"
+    path.write_text(
+        """name: large
+assertions:
+  - {id: huge, type: metric_tolerance, model: mart, query: SELECT 0, expected: 1e310}
+  - {id: overflow, type: metric_tolerance, model: mart, query: SELECT 0, expected: 1e1000000}
+  - {id: tiny, type: metric_tolerance, model: mart, query: SELECT 1, expected: 1e-310}
+""",
+        encoding="utf-8",
+    )
+    run = DuckDBEvalRunner().run(_single(), load_eval_suite(path), suite_dir=tmp_path)
+    huge, overflow, tiny = run.results
+    assert huge.delta["abs_delta"] == Decimal("1e310")
+    assert isinstance(huge.delta["rel_delta_pct"], float)
+    assert overflow.finding and overflow.finding.rule_id == "EVAL-006"
+    assert "Overflow" in overflow.finding.message
+    assert tiny.delta["rel_delta_pct"] == Decimal("1e312")
+    metrics = json.loads(run.model_dump_json())["metric_deltas"]
+    assert Decimal(metrics["huge"]["abs_delta"]) == Decimal("1e310")
+    assert Decimal(metrics["tiny"]["rel_delta_pct"]) == Decimal("1e312")
+
+
+@pytest.mark.parametrize(
+    ("abs_tol", "rel_tol", "passed"),
+    [
+        ("+0.009_999_999_999_999_999_9", "0", False),
+        ("0", "9.999999999999999999e-5", False),
+        ("0.01", "0", True),
+        ("0", "1e-4", True),
+    ],
+)
+def test_yaml_decimal_tolerance_boundaries(
+    tmp_path: Path, abs_tol: str, rel_tol: str, passed: bool
+) -> None:
+    path = tmp_path / "tolerance.yml"
+    path.write_text(
+        f"""name: tolerance
+assertions:
+  - id: total
+    type: metric_tolerance
+    model: mart
+    query: SELECT 100.01
+    expected: 100
+    abs_tol: {abs_tol}
+    rel_tol: {rel_tol}
+""",
+        encoding="utf-8",
+    )
+    suite = load_eval_suite(path)
+    (case,) = suite.assertions
+    assert isinstance(case, MetricToleranceAssertion)
+    assert case.abs_tol == Decimal(abs_tol) and case.rel_tol == Decimal(rel_tol)
+    assert EvalSuite.model_validate_json(suite.model_dump_json()) == suite
+    result = DuckDBEvalRunner().run(_single(), suite, suite_dir=tmp_path)
+    assert result.results[0].passed is passed
+
+
+@pytest.mark.parametrize("timeout", ['"30.0"', "1e2", "true", ".inf"])
+def test_yaml_timeout_rejects_invalid_values(tmp_path: Path, timeout: str) -> None:
+    path = tmp_path / "timeout.yml"
+    path.write_text(f"name: timeout\nquery_timeout_seconds: {timeout}", encoding="utf-8")
+    with pytest.raises(EvalConfigError, match="query_timeout_seconds"):
+        load_eval_suite(path)
+
+
+@pytest.mark.parametrize("expected", [".nan", ".inf", "+.Inf", "-.INF", "true", '"not_a_number"'])
+def test_yaml_expected_rejects_invalid_values(tmp_path: Path, expected: str) -> None:
+    path = tmp_path / "invalid.yml"
+    path.write_text(
+        f"""name: invalid
+assertions:
+  - id: total
+    type: metric_tolerance
+    model: mart
+    query: SELECT 1
+    expected: {expected}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(EvalConfigError, match="expected"):
+        load_eval_suite(path)
 
 
 def test_scalar_boundaries_and_invalid_queries() -> None:
@@ -1187,6 +1413,7 @@ def test_compiled_only_ephemeral_collision_preserves_masked_lineage_and_eval() -
     parent = "model.pkg_a.eph_a"
     graph = parse_manifest_data(
         {
+            "metadata": {"project_name": "shop"},
             "nodes": {
                 parent: {
                     "package_name": "pkg_a",
@@ -1208,7 +1435,7 @@ def test_compiled_only_ephemeral_collision_preserves_masked_lineage_and_eval() -
                         "select contact from __dbt__cte__eph_a"
                     ),
                 },
-            }
+            },
         }
     )
     project = trace_project_lineage(graph, build_mapping_schema(graph), PiiConfig())
@@ -1344,3 +1571,32 @@ def test_eval_locations_and_fingerprints_are_relative(suite: EvalSuite, path: st
         assert finding.fingerprint == compute_finding_fingerprint(
             finding.rule_id, MART, "m.sql", 1, finding.metadata["assertion_id"]
         )
+
+
+def test_inline_decimal_fixture_preserves_yaml_precision_and_roundtrip(tmp_path: Path) -> None:
+    suite_path = tmp_path / "decimal_fixture.yml"
+    suite_path.write_text(
+        "\n".join(
+            [
+                "name: exact_inline_decimal",
+                "fixtures:",
+                f"  {MART}:",
+                "    format: inline",
+                "    types:",
+                "      amount: DECIMAL(19,2)",
+                "    rows:",
+                "      - { amount: 100000000000000.01 }",
+                "assertions:",
+                "  - id: exact_amt",
+                "    type: metric_tolerance",
+                f"    model: {MART}",
+                '    query: "select amount from {{ target }}"',
+                "    expected: 100000000000000.01",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_eval_suite(suite_path)
+    assert EvalSuite.model_validate_json(loaded.model_dump_json()) == loaded
+    result = DuckDBEvalRunner().run(_single(), loaded, suite_dir=tmp_path)
+    assert result.evals_passed == 1, result.findings

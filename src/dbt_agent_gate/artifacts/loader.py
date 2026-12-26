@@ -130,6 +130,14 @@ class ProjectLoader:
         changed_files: AbstractSet[str] | None = None,
         include_downstream: bool = False,
     ) -> tuple[str, ...]:
+        if not graph.project_name.strip():
+            model_packages = {m.package_name for m in graph.models.values() if m.package_name}
+            if model_packages and not model_packages.intersection(config.include_packages):
+                raise ArtifactParseError(
+                    "Manifest metadata.project_name is missing. Models belong to "
+                    f"package(s) {', '.join(sorted(model_packages))}. "
+                    "Set metadata.project_name in the manifest."
+                )
         packages = {graph.project_name, *config.include_packages}
         eligible = {
             uid

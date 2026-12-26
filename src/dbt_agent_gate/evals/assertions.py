@@ -1,5 +1,6 @@
 """Deterministic offline evaluations over materialized model relations."""
 
+import math
 import re
 from collections import Counter
 from datetime import date, datetime
@@ -209,6 +210,11 @@ def _scalar(conn: EvalConnection, query: str, **targets: ModelNode) -> Any:
     return rows[0][0] if rows else None
 
 
+def _metric_delta(value: Decimal) -> float | Decimal:
+    as_float = float(value)
+    return as_float if math.isfinite(as_float) and (value == 0 or as_float != 0.0) else value
+
+
 def _compare(
     expected: Any,
     actual: Any,
@@ -226,8 +232,8 @@ def _compare(
         diff = abs(a - b)
         limit = max(Decimal(str(case.abs_tol)), Decimal(str(case.rel_tol)) * scale)
         return diff <= limit, {
-            "abs_delta": float(diff),
-            "rel_delta_pct": float(100 * diff / scale) if scale else None,
+            "abs_delta": _metric_delta(diff),
+            "rel_delta_pct": _metric_delta(100 * diff / scale) if scale else None,
         }
 
 

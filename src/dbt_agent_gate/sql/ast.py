@@ -76,6 +76,7 @@ class JoinInfo:
     target_is_scalar_cte: bool
     has_correlating_where: bool
     line: int
+    has_tautological_on: bool = False
 
 
 @dataclass(frozen=True)
@@ -331,8 +332,8 @@ def find_star_projections(
     return tuple(stars)
 
 
-def _scalar(cte: exp.CTE) -> bool:
-    select = cte.this
+def _scalar(source: exp.CTE | exp.Subquery) -> bool:
+    select = source.this
     if not isinstance(select, exp.Select) or select.args.get("group"):
         return False
     limit = select.args.get("limit")
@@ -413,8 +414,12 @@ def find_joins(expr: exp.Expr, *, raw_sql: str = "") -> tuple[JoinInfo, ...]:
     joins = []
     for join in expr.find_all(exp.Join):
         cte = _cte(join.this)
+        scalar_source = cte or (join.this if isinstance(join.this, exp.Subquery) else None)
         lateral_flatten = _is_flatten_source(join.this)
-        on = bool(join.args.get("on")) or join.args.get("match_condition") is not None
+        on_expr = join.args.get("on")
+        match_expr = join.args.get("match_condition")
+        on = bool(on_expr) or match_expr is not None
+        predicates = [p for p in (on_expr, match_expr) if p is not None]
         using = bool(join.args.get("using"))
         comma = not (join.kind or join.side or join.method or lateral_flatten or on or using)
         joins.append(
@@ -428,9 +433,10 @@ def find_joins(expr: exp.Expr, *, raw_sql: str = "") -> tuple[JoinInfo, ...]:
                 comma,
                 lateral_flatten,
                 join.this.name.upper() or join.this.alias.upper(),
-                cte is not None and _scalar(cte),
+                scalar_source is not None and _scalar(scalar_source),
                 comma and _correlates(join),
                 find_expression_line(join, raw_sql),
+                has_tautological_on=bool(predicates) and all(_is_tautology(p) for p in predicates),
             )
         )
     return tuple(joins)
@@ -477,6 +483,9 @@ def _scope_signature(query: exp.Query) -> tuple[str, ...]:
 def _constant_number(expr: exp.Expr) -> Decimal | None:
     expr = expr.unnest()
     if isinstance(expr, exp.Literal) and expr.is_number:
+        # Snowflake treats scientific-notation literals as binary FLOAT, not exact NUMBER.
+        if "e" in expr.this.lower():
+            return None
         return Decimal(expr.this)
     if isinstance(expr, exp.Neg):
         value = _constant_number(expr.this)
@@ -493,44 +502,67 @@ def _constant_number(expr: exp.Expr) -> Decimal | None:
     return None
 
 
+def _constant_predicate(expr: exp.Expr) -> bool | None:
+    """Return None for unknown truth values, including inexact arithmetic."""
+    if isinstance(expr, exp.Boolean):
+        return bool(expr.this)
+    if isinstance(expr, exp.Is):
+        if isinstance(expr.this.unnest(), exp.Null) and isinstance(
+            expr.expression.unnest(), exp.Null
+        ):
+            return True
+        return None
+    if not isinstance(expr, (*_COMPARISONS, exp.NEQ, exp.Between)):
+        return None
+    if isinstance(expr, (exp.EQ, exp.NEQ, exp.GTE, exp.LTE)):
+        literal = expr.this.unnest()
+        if isinstance(literal, (exp.Literal, exp.Boolean)) and literal == expr.expression.unnest():
+            return not isinstance(expr, exp.NEQ)
+    try:
+        with localcontext(prec=38) as ctx:
+            ctx.traps[Inexact] = True
+            left = _constant_number(expr.this)
+            if left is None:
+                return None
+            if isinstance(expr, exp.Between):
+                low = _constant_number(expr.args["low"])
+                high = _constant_number(expr.args["high"])
+                return low <= left <= high if low is not None and high is not None else None
+            right = _constant_number(expr.expression)
+            if right is None:
+                return None
+            return {
+                exp.EQ: left == right,
+                exp.NEQ: left != right,
+                exp.GT: left > right,
+                exp.GTE: left >= right,
+                exp.LT: left < right,
+                exp.LTE: left <= right,
+            }[type(expr)]
+    except (DecimalException, RecursionError):
+        return None
+
+
+def _is_contradiction(expr: exp.Expr) -> bool:
+    expr = expr.unnest()
+    if isinstance(expr, exp.Not):
+        return _is_tautology(expr.this)
+    if isinstance(expr, exp.And):
+        return any(_is_contradiction(term) for term in _conjuncts(expr))
+    if isinstance(expr, exp.Or):
+        return all(_is_contradiction(term) for term in expr.flatten())
+    return _constant_predicate(expr) is False
+
+
 def _is_tautology(expr: exp.Expr) -> bool:
     expr = expr.unnest()
-    if isinstance(expr, exp.Boolean):
-        return expr.this is True
     if isinstance(expr, exp.Not):
-        child = expr.this.unnest()
-        return isinstance(child, exp.Boolean) and child.this is False
+        return _is_contradiction(expr.this)
     if isinstance(expr, exp.And):
         return all(_is_tautology(term) for term in _conjuncts(expr))
     if isinstance(expr, exp.Or):
         return any(_is_tautology(term) for term in expr.flatten())
-    if isinstance(expr, (*_COMPARISONS, exp.NEQ)):
-        if isinstance(expr, (exp.EQ, exp.GTE, exp.LTE)):
-            literal = expr.this.unnest()
-            if (
-                isinstance(literal, (exp.Literal, exp.Boolean))
-                and literal == expr.expression.unnest()
-            ):
-                return True
-        # Never infer a tautology from a rounded or overflowing intermediate.
-        try:
-            with localcontext(prec=38) as ctx:
-                ctx.traps[Inexact] = True
-                left = _constant_number(expr.this)
-                right = _constant_number(expr.expression)
-                if left is None or right is None:
-                    return False
-                return {
-                    exp.EQ: left == right,
-                    exp.NEQ: left != right,
-                    exp.GT: left > right,
-                    exp.GTE: left >= right,
-                    exp.LT: left < right,
-                    exp.LTE: left <= right,
-                }[type(expr)]
-        except (DecimalException, RecursionError):
-            return False
-    return False
+    return _constant_predicate(expr) is True
 
 
 def _restrictions(query: exp.Query) -> Iterator[exp.Expr]:
@@ -657,10 +689,9 @@ def _is_valid_identifier(token: Token, word: str) -> bool:
     return bool(word) and (word[0].isalpha() or word[0] == "_")
 
 
-def _extract_alter_table_relation(statement: tuple[Token, ...], words: list[str]) -> str | None:
-    idx = 2
-    if words[idx : idx + 2] == ["IF", "EXISTS"]:
-        idx += 2
+def _hook_identifier(
+    statement: tuple[Token, ...], words: list[str], idx: int
+) -> tuple[str, int] | None:
     if idx >= len(words) or not _is_valid_identifier(statement[idx], words[idx]):
         return None
     parts = [words[idx]]
@@ -672,7 +703,7 @@ def _extract_alter_table_relation(statement: tuple[Token, ...], words: list[str]
     ):
         parts.append(words[idx + 1])
         idx += 2
-    return format_relation_key(tuple(parts))
+    return format_relation_key(tuple(parts)), idx
 
 
 def extract_hook_masking_targets(hook_sql: str) -> tuple[HookMaskingTarget, ...]:
@@ -695,7 +726,8 @@ def extract_hook_masking_targets(hook_sql: str) -> tuple[HookMaskingTarget, ...]
             continue
         if not isinstance(parsed, (exp.Alter, exp.Command)):
             continue
-        table_relation = _extract_alter_table_relation(statement, words)
+        table = _hook_identifier(statement, words, 4 if words[2:4] == ["IF", "EXISTS"] else 2)
+        table_relation = table[0] if table else None
         # MODIFY lists may contain either COLUMN-prefixed or bare names.
         modifying = False
         for i in range(3, len(words) - 1):
@@ -728,29 +760,37 @@ def extract_hook_masking_targets(hook_sql: str) -> tuple[HookMaskingTarget, ...]
                     )
                 )
                 continue
-            if action == "unset" and kind == "tag" and j < len(words) and words[j] == "(":
+            unset_list = action == "unset" and words[j : j + 1] == ["("]
+            if unset_list:
                 j += 1
-            if j >= len(words) or not _is_valid_identifier(statement[j], words[j]):
-                continue
-            parts = [words[j]]
-            while (
-                j + 2 < len(words)
-                and words[j + 1] == "."
-                and _is_valid_identifier(statement[j + 2], words[j + 2])
-            ):
-                parts.append(words[j + 2])
-                j += 2
-            if action == "set" and kind == "tag" and (j + 2 >= len(words) or words[j + 1] != "="):
-                continue
-            targets.append(
-                HookMaskingTarget(
-                    words[i - 1],
-                    kind,
-                    format_relation_key(tuple(parts)),
-                    action=action,
-                    table_relation=table_relation,
+            while identifier := _hook_identifier(statement, words, j):
+                target_name, j = identifier
+                if kind == "tag" and action == "set":
+                    # A comma may start the next column in MODIFY, not another assignment.
+                    if j + 1 >= len(words) or words[j] != "=" or words[j + 1] in (",", ")"):
+                        break
+                    j += 2
+                targets.append(
+                    HookMaskingTarget(
+                        words[i - 1],
+                        kind,
+                        target_name,
+                        action=action,
+                        table_relation=table_relation,
+                    )
                 )
-            )
+                if kind != "tag":
+                    break
+                if j >= len(words) or words[j] != ",":
+                    break
+                if action == "unset" and not unset_list:
+                    next_ident = _hook_identifier(statement, words, j + 1)
+                    if words[j + 1 : j + 2] == ["COLUMN"] or (
+                        next_ident is not None
+                        and words[next_ident[1] : next_ident[1] + 1] in (["SET"], ["UNSET"])
+                    ):
+                        break
+                j += 1
     return tuple(targets)
 
 

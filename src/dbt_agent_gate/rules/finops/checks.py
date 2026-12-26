@@ -281,6 +281,8 @@ def _unbounded(join: JoinInfo, flag_natural: bool) -> bool:
         return not join.has_correlating_where
     if join.is_natural:
         return flag_natural
+    if join.has_tautological_on:
+        return not join.target_is_scalar_cte
     return not join.has_on and not join.has_using
 
 
@@ -308,11 +310,16 @@ class UnboundedJoin(Rule):
                         continue
                     seen.add(join)
                     kind = "CROSS JOIN" if join.is_cross else "JOIN"
+                    reason = (
+                        "uses an always-true join predicate"
+                        if join.has_tautological_on
+                        else "lacks an explicit predicate"
+                    )
                     findings.append(
                         self.build_finding(
                             model,
                             effective_severity,
-                            f"{kind} to {join.target_name} lacks an explicit predicate.",
+                            f"{kind} to {join.target_name} {reason}.",
                             line=join.line,
                             target=join.target_name,
                         )

@@ -5,7 +5,7 @@ import re
 from collections.abc import Iterable, Iterator
 from itertools import chain
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 from pydantic import ValidationError
@@ -60,6 +60,27 @@ def _strings(value: Any) -> tuple[str, ...]:
     raise ArtifactParseError("Expected a string or list of strings")
 
 
+def _validate_artifact_schema(version: object, expected: Literal["manifest", "catalog"]) -> None:
+    if not isinstance(version, str):
+        return
+    schema = version.strip().lower()
+    match = re.search(r"(?:^|/)dbt/([^/]+)/", schema) or re.match(
+        r"(manifest|catalog|run[-_]results|sources|semantic[-_]manifest)(?:/|$)", schema
+    )
+    if not match or match[1] == expected:
+        return
+    artifact = match[1]
+    if artifact == "catalog":
+        hint = "Pass catalog.json with --catalog alongside --manifest."
+    elif artifact == "manifest":
+        hint = "Pass manifest.json with --manifest and a valid catalog.json with --catalog."
+    else:
+        hint = f"Pass a valid {expected}.json with --{expected}."
+    raise ArtifactParseError(
+        f"Expected a dbt {expected} artifact, got {artifact} schema {version!r}. {hint}"
+    )
+
+
 def _version_warnings(version: str) -> tuple[str, ...]:
     match = re.search(r"(?:^|/)v(\d+)(?:\.json)?$", version)
     if match and int(match[1]) >= 10:
@@ -102,14 +123,30 @@ def _columns(obj: _Record) -> dict[str, ColumnNode]:
     return columns
 
 
+def _hook_list(entries: object) -> list[HookSpec]:
+    if not entries:
+        return []
+    return [
+        HookSpec(sql=entry) if isinstance(entry, str) else HookSpec.model_validate(entry)
+        for entry in (entries if isinstance(entries, list) else [entries])
+    ]
+
+
 def _hooks(config: _Record, kind: str) -> tuple[HookSpec, ...]:
-    hooks: dict[tuple[str, bool], HookSpec] = {}
-    for key in (f"{kind}-hook", f"{kind}_hook"):
-        entries = config.get(key) or []
-        for entry in entries if isinstance(entries, list) else [entries]:
-            hook = HookSpec(sql=entry) if isinstance(entry, str) else HookSpec.model_validate(entry)
-            hooks.setdefault((hook.sql, hook.transaction), hook)
-    return tuple(hooks.values())
+    primary = _hook_list(config.get(f"{kind}-hook"))
+    secondary = _hook_list(config.get(f"{kind}_hook"))
+    primary_keys = [(hook.sql, hook.transaction) for hook in primary]
+    merged = list(primary)
+    pos = 0
+    for hook in secondary:
+        key = (hook.sql, hook.transaction)
+        try:
+            pos = primary_keys.index(key, pos) + 1
+        except ValueError:
+            # After appending, no earlier primary hook can mirror a later operation.
+            merged.append(hook)
+            pos = len(primary_keys)
+    return tuple(merged)
 
 
 def _model_config(node: _Record) -> ModelConfig:
@@ -264,22 +301,53 @@ def _edges(raw: _Record, key: str, disabled: set[str]) -> dict[str, tuple[str, .
     }
 
 
+def _project_name(raw_project: object, relations: Iterable[_Record], warnings: list[str]) -> str:
+    if raw_project is not None and not isinstance(raw_project, str):
+        raise ArtifactParseError("Expected a string for manifest metadata.project_name")
+    project = (raw_project or "").strip()
+    if project:
+        return project
+    named_packages = {
+        name for node in relations if isinstance(name := node.get("package_name"), str) and name
+    }
+    if len(named_packages) > 1:
+        raise ArtifactParseError(
+            "Manifest metadata.project_name is missing and multiple packages are present "
+            f"({', '.join(sorted(named_packages))}). Set metadata.project_name in the manifest."
+        )
+    if named_packages:
+        project = next(iter(named_packages))
+        warnings.append(
+            f"Manifest metadata.project_name is missing; inferred root package {project!r}."
+        )
+    return project
+
+
 def _parse(raw: _Record, layers: LayerConfig) -> DbtProjectGraph:
     metadata = _mapping(raw.get("metadata") or {}, "metadata")
     version = metadata.get("dbt_schema_version") or "unknown"
-    project = metadata.get("project_name") or ""
+    _validate_artifact_schema(version, "manifest")
+    _mapping(raw.get("nodes"), "manifest.nodes")
+    warnings = list(_version_warnings(version))
     disabled: set[str] = set()
-    models: dict[str, ModelNode] = {}
+    model_records: dict[str, _Record] = {}
     tests: dict[str, TestNode] = {}
     sources: dict[str, SourceNode] = {}
     exposures: dict[str, ExposureNode] = {}
     for uid, node in _enabled(raw, "nodes", disabled):
         kind = node.get("resource_type") or uid.partition(".")[0]
         if kind in ("model", "seed", "snapshot"):
-            models[uid] = _model(uid, node, project, layers)
+            model_records[uid] = node
         elif kind == "test":
             tests[uid] = _test(uid, node)
-    for uid, node in _enabled(raw, "sources", disabled):
+    source_records = dict(_enabled(raw, "sources", disabled))
+    project = _project_name(
+        metadata.get("project_name"),
+        chain(model_records.values(), source_records.values()),
+        warnings,
+    )
+    models = {uid: _model(uid, node, project, layers) for uid, node in model_records.items()}
+    for uid, node in source_records.items():
         fields = _relation(uid, node, project, "identifier")
         sources[uid] = SourceNode(
             **fields,
@@ -326,7 +394,7 @@ def _parse(raw: _Record, layers: LayerConfig) -> DbtProjectGraph:
         parent_map=parents,
         child_map=children,
         relation_index=_relation_index(chain(models.values(), sources.values())),
-        warnings=_version_warnings(version),
+        warnings=tuple(warnings),
     )
 
 
@@ -334,7 +402,6 @@ def parse_manifest_data(
     raw: dict[str, Any], *, layer_config: LayerConfig | None = None
 ) -> DbtProjectGraph:
     _mapping(raw, "manifest")
-    _mapping(raw.get("nodes"), "manifest.nodes")
     try:
         return _parse(raw, layer_config or LayerConfig())
     except (ValidationError, TypeError, AttributeError) as exc:

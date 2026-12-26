@@ -28,6 +28,7 @@ from dbt_agent_gate.sql.lineage import (
     active_hook_masking_targets,
     has_pii_metadata,
     is_column_masked,
+    is_governance_hook_target,
 )
 
 
@@ -39,6 +40,10 @@ def _columns(context: RuleContext, model: ModelNode) -> dict[str, ColumnPiiStatu
 
 def _active(status: ColumnPiiStatus) -> bool:
     return status.is_pii and status.classification not in _SAFE
+
+
+def _branch_suffix(status: ColumnPiiStatus) -> str:
+    return f" (in {status.branch} branch)" if status.branch else ""
 
 
 class DroppedProtection(Rule):
@@ -82,12 +87,16 @@ class DroppedProtection(Rule):
                         self.build_finding(
                             model,
                             effective_severity,
-                            f"Inherited column {status.column} lacks {details}.",
-                            line=context.sql[model.unique_id].projection_line(status.column),
+                            f"Inherited column {status.column} lacks {details}"
+                            f"{_branch_suffix(status)}.",
+                            line=context.sql[model.unique_id].projection_line(
+                                status.column, branch=status.branch
+                            ),
                             lineage_trace=status.lineage_trace,
                             column=status.column,
                             trace=trace,
                             missing=details,
+                            **({"branch": status.branch} if status.branch else {}),
                         )
                     )
         return findings
@@ -114,10 +123,13 @@ class UnmaskedExposure(Rule):
             self.build_finding(
                 model,
                 effective_severity,
-                f"Exposed PII column {status.column} is unmasked.",
-                line=context.sql[model.unique_id].projection_line(status.column),
+                f"Exposed PII column {status.column} is unmasked{_branch_suffix(status)}.",
+                line=context.sql[model.unique_id].projection_line(
+                    status.column, branch=status.branch
+                ),
                 lineage_trace=status.lineage_trace,
                 column=status.column,
+                **({"branch": status.branch} if status.branch else {}),
             )
             for model in context.models
             if (model.layer in params["target_layers"] or model.unique_id in exposed)
@@ -194,7 +206,12 @@ class RefreshProtection(Rule):
                     if _has_model_wide_macro(model, context.graph, pii):
                         continue
                     active_targets = active_hook_masking_targets(model, context.graph)
-                    if governed_cols.issubset({col for col, _, _ in active_targets}):
+                    protected_cols = {
+                        col
+                        for col, kind, target in active_targets
+                        if is_governance_hook_target(kind, target, pii)
+                    }
+                    if governed_cols.issubset(protected_cols):
                         continue
             findings.append(
                 self.build_finding(
@@ -218,6 +235,8 @@ def _protected(
         node = pending.pop()
         if isinstance(node, exp.Func) and _function(node) in safe_functions:
             found = True
+        elif isinstance(node, exp.Star):
+            return False
         elif isinstance(node, exp.Window):
             pending.append(node.this)
         elif isinstance(node, (exp.If, exp.Case)):
@@ -412,34 +431,73 @@ def _analyze_cte_query(
     )
 
 
-def _classified(status: ColumnPiiStatus) -> bool:
-    return status.is_pii or status.is_masked or status.classification in _SAFE
+def _protected_outputs(
+    context: RuleContext, model: ModelNode, statuses: dict[str, ColumnPiiStatus]
+) -> tuple[frozenset[str], dict[str, str]]:
+    """Find protected outputs and the branch responsible for each one-sided leak."""
+    sql = context.sql[model.unique_id]
+    queries = tuple(sql.queries())
+    safe = _AGGREGATES | {f.upper() for f in context.config.pii.anonymization_functions}
+    infos = [_analyze_cte_query(query, safe, {}) for query in queries]
+    all_protected = frozenset(key for info in infos for key in info.protected)
+    protected = frozenset(
+        key
+        for key in all_protected
+        if all(
+            key not in info.unprotected and (key in info.protected or not info.has_unknown)
+            for info in infos
+        )
+    )
+    # A single lineage witness cannot establish protection across different projections.
+    if len(queries) == 1:
+        protected |= frozenset(k for k, s in statuses.items() if s.classification in _SAFE)
+        # A single UNION may have lineage paths only for its protected arm.
+        if isinstance(queries[0].unnest(), exp.SetOperation):
+            protected -= infos[0].unprotected
+    branches: dict[str, str] = {}
+    if sql.incremental is not None and sql.incremental is not sql.full_refresh:
+        full = delta = _CteColumns()
+        for query, info in zip(queries, infos, strict=True):
+            if query is sql.full_refresh.primary:
+                full = info
+            if query is sql.incremental.primary:
+                delta = info
+        branches.update(dict.fromkeys(delta.unprotected - full.unprotected, "incremental"))
+        branches.update(dict.fromkeys(full.unprotected - delta.unprotected, "full_refresh"))
+        for key in all_protected - protected:
+            if key in full.protected and delta.has_unknown:
+                branches[key] = "incremental"
+            elif key in delta.protected and full.has_unknown:
+                branches[key] = "full_refresh"
+    return protected, branches
 
 
 def _draft_columns(context: RuleContext, model: ModelNode) -> Iterator[tuple[str, int]]:
     safe = _AGGREGATES | {f.upper() for f in context.config.pii.anonymization_functions}
-    primary = context.sql[model.unique_id].analysis.primary
-    if not isinstance(primary, exp.Selectable):
-        return
     reported: set[str] = set()
-    for query, outputs, cte_map in _iter_select_arms(primary, safe, {}):
-        checker = _make_protected_column_checker(query, cte_map)
-        for name, item in zip(outputs, query.selects, strict=False):
-            if not name or item.is_star:
-                continue
-            normalized = normalize_snowflake_identifier(name)
-            if normalized not in reported and not _protected(item, safe, checker):
-                reported.add(normalized)
-                yield name, find_expression_line(item, model.raw_code)
+    for primary in context.sql[model.unique_id].queries():
+        if not isinstance(primary, exp.Selectable):
+            continue
+        for query, outputs, cte_map in _iter_select_arms(primary, safe, {}):
+            checker = _make_protected_column_checker(query, cte_map)
+            for name, item in zip(outputs, query.selects, strict=False):
+                if not name or item.is_star:
+                    continue
+                normalized = normalize_snowflake_identifier(name)
+                if normalized not in reported and not _protected(item, safe, checker):
+                    reported.add(normalized)
+                    yield name, find_expression_line(item, model.raw_code)
 
 
 def _candidates(context: RuleContext) -> Iterator[tuple[ModelNode | SourceNode, str, int]]:
     if context.check_sql:
         for model in context.models:
             statuses = _columns(context, model) if context.has_manifest_graph else {}
+            protected = _protected_outputs(context, model, statuses)[0] if statuses else frozenset()
             for name, line in _draft_columns(context, model):
-                status = statuses.get(normalize_snowflake_identifier(name))
-                if status is None or not _classified(status):
+                key = normalize_snowflake_identifier(name)
+                status = statuses.get(key)
+                if key not in protected and not (status and (status.is_pii or status.is_masked)):
                     yield model, name, line
         return
     selected = set(context.selected_source_ids) if context.selected_source_ids is not None else None
@@ -451,29 +509,33 @@ def _candidates(context: RuleContext) -> Iterator[tuple[ModelNode | SourceNode, 
     )
     for node in chain[ModelNode | SourceNode](sources, context.models):
         statuses = _columns(context, node) if isinstance(node, ModelNode) else {}
+        protected, branches = (
+            _protected_outputs(context, node, statuses)
+            if isinstance(node, ModelNode)
+            else (frozenset(), {})
+        )
         for key, column in node.columns.items():
             if has_pii_metadata(column, context.config.pii) or column.meta.get("pii") is False:
                 continue
-            if key in statuses and statuses[key].classification in _SAFE:
+            if key in protected:
                 continue
-            yield (
-                node,
-                column.name,
-                (
-                    context.sql[node.unique_id].projection_line(key)
-                    if isinstance(node, ModelNode)
-                    else 1
-                ),
-            )
+            line = 1
+            if isinstance(node, ModelNode):
+                status = statuses.get(key)
+                branch = branches.get(key, status.branch if status else None)
+                line = context.sql[node.unique_id].projection_line(key, branch=branch)
+            yield node, column.name, line
 
         if isinstance(node, ModelNode) and statuses.keys() - node.columns.keys():
             sql = context.sql[node.unique_id]
-            safe = _AGGREGATES | {f.upper() for f in context.config.pii.anonymization_functions}
-            primary = sql.analysis.primary
-            protected = _analyze_cte_query(primary, safe, {}).protected if primary else frozenset()
             for key, status in statuses.items():
-                if key not in node.columns and key not in protected and not _classified(status):
-                    yield node, status.column, sql.projection_line(key)
+                if (
+                    key not in node.columns
+                    and key not in protected
+                    and not (status.is_pii or status.is_masked)
+                ):
+                    branch = branches.get(key, status.branch)
+                    yield node, status.column, sql.projection_line(key, branch=branch)
 
 
 class SuspectedPii(Rule):

@@ -548,6 +548,25 @@
         }
       }
     },
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_country_code": {
+      "unique_id": "test.fintech_ledger.not_null_fct_daily_net_revenue_country_code",
+      "resource_type": "test",
+      "package_name": "fintech_ledger",
+      "name": "not_null_fct_daily_net_revenue_country_code",
+      "column_name": "country_code",
+      "attached_node": "model.fintech_ledger.fct_daily_net_revenue",
+      "depends_on": {
+        "nodes": [
+          "model.fintech_ledger.fct_daily_net_revenue"
+        ]
+      },
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "country_code"
+        }
+      }
+    },
     "test.fintech_ledger.unique_fct_ledger_entries_entry_id": {
       "unique_id": "test.fintech_ledger.unique_fct_ledger_entries_entry_id",
       "resource_type": "test",
@@ -810,6 +829,9 @@
     "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date": [
       "model.fintech_ledger.fct_daily_net_revenue"
     ],
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_country_code": [
+      "model.fintech_ledger.fct_daily_net_revenue"
+    ],
     "test.fintech_ledger.unique_fct_ledger_entries_entry_id": [
       "model.fintech_ledger.fct_ledger_entries"
     ],
@@ -854,6 +876,7 @@
     ],
     "model.fintech_ledger.fct_daily_net_revenue": [
       "exposure.fintech_ledger.finance_executive_dashboard",
+      "test.fintech_ledger.not_null_fct_daily_net_revenue_country_code",
       "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date",
       "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code"
     ],
@@ -868,6 +891,7 @@
     ],
     "test.fintech_ledger.unique_combination_of_columns_fct_daily_net_revenue_revenue_date__country_code": [],
     "test.fintech_ledger.not_null_fct_daily_net_revenue_revenue_date": [],
+    "test.fintech_ledger.not_null_fct_daily_net_revenue_country_code": [],
     "test.fintech_ledger.unique_fct_ledger_entries_entry_id": [],
     "test.fintech_ledger.not_null_fct_ledger_entries_entry_id": [],
     "test.fintech_ledger.unique_dim_customers_customer_id": [],

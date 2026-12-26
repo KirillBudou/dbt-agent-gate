@@ -15,7 +15,7 @@ from dbt_agent_gate.models.artifacts import (
     normalize_snowflake_identifier,
 )
 
-from .manifest import ArtifactParseError, _mapping, _read_json
+from .manifest import ArtifactParseError, _mapping, _read_json, _validate_artifact_schema
 
 
 class CatalogColumnEntry(BaseModel):
@@ -87,6 +87,8 @@ def _tables(raw: dict[str, Any]) -> dict[str, CatalogTableEntry]:
 
 def parse_catalog_data(raw: dict[str, Any]) -> CatalogPayload:
     _mapping(raw, "catalog")
+    metadata = _mapping(raw.get("metadata") or {}, "metadata")
+    _validate_artifact_schema(metadata.get("dbt_schema_version"), "catalog")
     if "nodes" not in raw and "sources" not in raw:
         raise ArtifactParseError("Expected catalog.nodes or catalog.sources")
     try:

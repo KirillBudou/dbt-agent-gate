@@ -190,7 +190,38 @@ def test_join_function_guards() -> None:
     ],
 )
 def test_unbounded_join(sql: str) -> None:
-    assert draft("FINOPS-005", sql)
+    (finding,) = draft("FINOPS-005", sql)
+    assert "lacks an explicit predicate" in finding.message
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "join b on 1=1",
+        "join b on true",
+        "left join b on 1=1",
+        "right join b on true",
+        "full outer join b on 'a'='a'",
+        "join b on not false",
+        "join b on not (1=0)",
+        "join b on not (2<1)",
+        "join b on not (1!=1)",
+        "join b on not ('a' != 'a')",
+        "join b on not (a.id=b.id and false)",
+        "join b on not (1=0 or 2<1)",
+        "join b on null is null",
+        "join b on not (null is not null)",
+        "join b on 1 between 0 and 2",
+        "join b on not (1 between 2 and 3)",
+        "join b on (1=1 and true)",
+        "join b on a.id = b.id or 1=1",
+    ],
+)
+def test_always_true_join_predicate(clause: str) -> None:
+    sql = "select a.id from a\nCLAUSE".replace("CLAUSE", clause)
+    (finding,) = draft("FINOPS-005", sql)
+    assert finding.message == "JOIN to B uses an always-true join predicate."
+    assert finding.location and finding.location.start_line == 2
 
 
 @pytest.mark.parametrize(
@@ -198,6 +229,18 @@ def test_unbounded_join(sql: str) -> None:
     [
         "select a.id from a join b using(id)",
         "select a.id from a join b on a.id=b.id",
+        "select a.id from a join b on a.id=b.id and 1=1",
+        "select a.id from a join b on not (1=1)",
+        "select a.id from a join b on not (a.id=b.id or false)",
+        "select a.id from a join b on null is not null",
+        "select a.id from a join b on 1 between 2 and 3",
+        "select a.id from a join b on a.id between 0 and 2",
+        "select a.id from a join b on not (a.id between 0 and 2)",
+        "select a.id from a join b on not (1e38 + 1 != 1e38)",
+        "select a.id from a join b on 1e38 + 1 between 0 and 1e38",
+        "select a.id from a left join b on a.id=b.id",
+        "with scalar_cte as (select 1 as n) select a.id from a left join scalar_cte on 1=1",
+        "select a.id from a asof join b match_condition (a.ts >= b.ts) on true",
         "select a.id from a, b where a.id=b.id",
         "select a.id from a, lateral flatten(input => a.items) f",
         "with total as (select max(id) as n from b) select id from a cross join total",
@@ -618,3 +661,11 @@ def test_mart_does_not_inherit_ephemeral_finops_violations(raw: str) -> None:
     loaded = LoadedProject(graph, load_config(preset="strict"), (UID,), build_mapping_schema(graph))
     report = ENGINE.evaluate_project(loaded, packs=["finops"])
     assert not report.findings, report.findings
+
+
+def test_unbounded_join_exempts_scalar_derived_table_and_float_literals() -> None:
+    assert not draft(
+        "FINOPS-005",
+        "select a.id, totals.n from a join (select count(*) as n from b) as totals on true",
+    )
+    assert not draft("FINOPS-005", "select a.id from a join b on 1e16 + 1 > 1e16")

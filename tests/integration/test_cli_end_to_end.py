@@ -103,6 +103,26 @@ def test_check(cli_runner: CliRunner, fmt: str, manifest: Path, code: int) -> No
         assert "catalog: loaded" in result.stdout
 
 
+def test_check_infers_missing_project(cli_runner: CliRunner, tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
+    model = {"package_name": "shop", "raw_code": "SELECT * FROM raw.users"}
+    path.write_text(json.dumps({"nodes": {"model.shop.users": model}}))
+    result = _run(cli_runner, 1, "check", "--manifest", path, "--format", "json")
+    report = json.loads(result.stdout)
+    assert report["project_name"] == "shop"
+    assert report["summary"]["models_scanned"] == 1
+    assert any("inferred root package 'shop'" in warning for warning in report["parse_warnings"])
+    assert "FINOPS-003" in {finding["rule_id"] for finding in report["findings"]}
+
+
+def test_check_rejects_ambiguous_project(cli_runner: CliRunner, tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
+    nodes = {f"model.{name}.users": {"package_name": name} for name in ("vendor", "shop")}
+    path.write_text(json.dumps({"nodes": nodes}))
+    result = _run(cli_runner, 2, "check", "--manifest", path)
+    assert "metadata.project_name" in result.stderr and "shop, vendor" in result.stderr
+
+
 @pytest.mark.parametrize("sql", ["select (", "select {{ broken("])
 def test_parse_failures_exit_one(cli_runner: CliRunner, tmp_path: Path, sql: str) -> None:
     path = tmp_path / "manifest.json"
@@ -202,6 +222,25 @@ def test_check_changed_only(
     empty = json.loads(_run(cli_runner, 0, *args, "--select", "dim_customers").stdout)
     assert empty["summary"]["models_scanned"] == empty["summary"]["evals_executed"] == 0
     assert empty["summary"]["sources_scanned"] == 0
+
+
+def test_check_changed_only_no_matching_files(
+    cli_runner: CliRunner, git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(git_repo("docs/notes.yml"))
+    result = _run(
+        cli_runner,
+        0,
+        "check",
+        "--manifest",
+        BAD,
+        "--changed-only",
+        "--base-ref",
+        "HEAD~1",
+        "--format",
+        "json",
+    )
+    assert json.loads(result.stdout)["summary"]["models_scanned"] == 0
 
 
 def test_check_glob_and_eval_suite(cli_runner: CliRunner) -> None:
@@ -729,6 +768,7 @@ def test_mcp_unavailable(
     "args,message",
     [
         (("check", "--manifest", "missing.json"), "missing.json"),
+        (("check", "--manifest", BAD.with_name("catalog.json")), "--catalog"),
         (("check", "--manifest", CLEAN, "--catalog", "missing.json"), "missing.json"),
         (("check", "--manifest", CLEAN, "--config", "missing.yml"), "missing.yml"),
         (("check", "--manifest", CLEAN, "--eval"), "--eval-suite"),

@@ -140,6 +140,29 @@ def test_explicit_joins() -> None:
     assert not any(j.has_on or j.has_using for j in (left, inner))
     assert natural.is_natural and not natural.is_comma_join
     assert using.has_using and on.has_on
+    assert not any(j.has_tautological_on for j in (left, inner, natural, using, on))
+
+
+@pytest.mark.parametrize(
+    ("clause", "tautological"),
+    [
+        ("join b on 1=1", True),
+        ("left join b on true", True),
+        ("right join b on not false", True),
+        ("full outer join b on 'a'='a'", True),
+        ("join b on (1=1 and true)", True),
+        ("join b on a.id = b.id or 1=1", True),
+        ("join b on a.id = b.id and 1=1", False),
+        ("join b on false", False),
+        ("asof join b match_condition (a.ts >= b.ts) on true", False),
+        ("asof join b match_condition (1 >= 1) on true", True),
+    ],
+)
+def test_join_tautology_requires_all_predicates(clause: str, tautological: bool) -> None:
+    sql = "select a.id from a CLAUSE".replace("CLAUSE", clause)
+    (join,) = find_joins(query(sql))
+    assert join.has_on and not join.is_comma_join
+    assert join.has_tautological_on is tautological
 
 
 @pytest.mark.parametrize(
@@ -214,6 +237,29 @@ def test_order_and_union() -> None:
     sql = "select 1\nunion\nselect 2\nunion all\nselect 3"
     (union,) = find_distinct_unions(query(sql), raw_sql=sql)
     assert union.line == 2
+
+
+def test_mixed_object_construct_wildcard_is_invalid() -> None:
+    parsed = parse_snowflake_sql("select object_construct('k', 1, *) from t")
+    assert parsed.parse_failed and parsed.parse_warnings and not parsed.expressions
+
+
+def test_multi_tag_hook_targets_stop_at_column_boundaries() -> None:
+    sql = """alter table t modify (
+        column email set tag governance.other = '1', governance.masked = 'true',
+        column phone unset tag (governance.other, governance.masked),
+        address set tag "WHERE" = 'x', gov."SELECT" = 'y',
+        id unset tag single_tag
+    )"""
+    assert extract_hook_masking_targets(sql) == (
+        HookMaskingTarget("EMAIL", "tag", "GOVERNANCE.OTHER", "set", "T"),
+        HookMaskingTarget("EMAIL", "tag", "GOVERNANCE.MASKED", "set", "T"),
+        HookMaskingTarget("PHONE", "tag", "GOVERNANCE.OTHER", "unset", "T"),
+        HookMaskingTarget("PHONE", "tag", "GOVERNANCE.MASKED", "unset", "T"),
+        HookMaskingTarget("ADDRESS", "tag", "WHERE", "set", "T"),
+        HookMaskingTarget("ADDRESS", "tag", "GOV.SELECT", "set", "T"),
+        HookMaskingTarget("ID", "tag", "SINGLE_TAG", "unset", "T"),
+    )
 
 
 def test_hook_targets(caplog: pytest.LogCaptureFixture) -> None:
@@ -450,3 +496,17 @@ and substr(email, 1, 3) = 'abc'"""
     assert expr is not None
     hits = find_non_sargable_predicates(expr, {"CAST", "TO_DATE", "SUBSTRING"})
     assert {hit.function: hit.line for hit in hits} == {"CAST": 3, "TO_DATE": 4, "SUBSTRING": 5}
+
+
+def test_unparenthesized_unset_tag_list_extracts_all_tags() -> None:
+    sql = (
+        "alter table db.s.t modify ("
+        "column email unset tag governance.other, governance.masked, "
+        "column phone set masking policy mask_phone)"
+    )
+    targets = extract_hook_masking_targets(sql)
+    assert [(t.column, t.kind, t.target_name, t.action) for t in targets] == [
+        ("EMAIL", "tag", "GOVERNANCE.OTHER", "unset"),
+        ("EMAIL", "tag", "GOVERNANCE.MASKED", "unset"),
+        ("PHONE", "masking_policy", "MASK_PHONE", "set"),
+    ]

@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from dbt_agent_gate.models.artifacts import ModelNode
+from dbt_agent_gate.models.artifacts import ModelNode, TestNode, normalize_snowflake_identifier
 from dbt_agent_gate.models.diagnostics import Finding, Pillar, Severity
 from dbt_agent_gate.rules.base import Rule, RuleContext, RuleMetadata
 from dbt_agent_gate.sql.ast import extract_table_references
@@ -147,6 +147,68 @@ class PhysicalTables(Rule):
         return findings
 
 
+_BUILTIN_UNIQUE_TYPES = (
+    "unique",
+    "unique_combination_of_columns",
+    "dbt_utils.unique_combination_of_columns",
+    "dbt_expectations.expect_compound_columns_to_be_unique",
+)
+
+
+def _unique_key_columns(test: TestNode) -> tuple[str, ...]:
+    quote_columns = test.kwargs.get("quote_columns") is True
+
+    def key_column(col: str) -> str:
+        quoted = len(col) >= 2 and col[0] == col[-1] == '"'
+        return col if quote_columns and not quoted else normalize_snowflake_identifier(col)
+
+    for name in ("combination_of_columns", "column_list", "columns"):
+        columns = test.kwargs.get(name)
+        if (
+            isinstance(columns, (list, tuple))
+            and columns
+            and all(isinstance(col, str) and col.strip() for col in columns)
+        ):
+            return tuple(dict.fromkeys(key_column(col) for col in columns))
+    if test.column_name and test.column_name.strip():
+        return (normalize_snowflake_identifier(test.column_name),)
+    return ()
+
+
+def _missing_pk_tests(model_tests: list[TestNode], unique_types: set[str]) -> list[str]:
+    unique_tests = [test for test in model_tests if test.test_type in unique_types]
+    has_any_not_null = any(test.test_type == "not_null" for test in model_tests)
+    if not unique_tests or not has_any_not_null:
+        missing = []
+        if not unique_tests:
+            missing.append("a unique key test")
+        if not has_any_not_null:
+            missing.append("a not_null test")
+        return missing
+
+    not_null_cols = {
+        normalize_snowflake_identifier(test.column_name)
+        for test in model_tests
+        if test.test_type == "not_null" and test.column_name
+    }
+    first_uncovered: list[str] = []
+    for test in unique_tests:
+        key_cols = _unique_key_columns(test)
+        if not key_cols:
+            # Custom model-level tests may describe their keys outside standard dbt kwargs.
+            if test.test_type not in _BUILTIN_UNIQUE_TYPES:
+                return []
+            continue
+        uncovered = [col for col in key_cols if col not in not_null_cols]
+        if not uncovered:
+            return []
+        if not first_uncovered:
+            first_uncovered = uncovered
+    if first_uncovered:
+        return [f"a not_null test on primary key column(s) {', '.join(first_uncovered)}"]
+    return ["a not_null test matching the unique key"]
+
+
 class MartContract(Rule):
     metadata = RuleMetadata(
         "MED-004",
@@ -160,26 +222,21 @@ class MartContract(Rule):
             "contract_tags": ["contract_required"],
             "require_contract": True,
             "require_pk_tests": True,
-            "unique_test_types": [
-                "unique",
-                "unique_combination_of_columns",
-                "dbt_utils.unique_combination_of_columns",
-                "dbt_expectations.expect_compound_columns_to_be_unique",
-            ],
+            "unique_test_types": list(_BUILTIN_UNIQUE_TYPES),
         },
     )
 
     def evaluate(
         self, context: RuleContext, effective_severity: Severity, params: Mapping[str, Any]
     ) -> list[Finding]:
-        attached: dict[str, set[str]] = defaultdict(set)
+        attached: dict[str, list[TestNode]] = defaultdict(list)
         for test in context.graph.tests.values():
             targets = (
                 (test.attached_node,) if test.attached_node is not None else test.depends_on_nodes
             )
             for uid in targets:
                 if uid:
-                    attached[uid].add(test.test_type)
+                    attached[uid].append(test)
         findings = []
         for model in context.models:
             if model.config.materialized == "ephemeral" or (
@@ -191,11 +248,8 @@ class MartContract(Rule):
             if params["require_contract"] and not model.config.contract_enforced:
                 missing.append("contract: {enforced: true}")
             if params["require_pk_tests"]:
-                types = attached[model.unique_id]
-                if types.isdisjoint(params["unique_test_types"]):
-                    missing.append("a unique key test")
-                if "not_null" not in types:
-                    missing.append("a not_null test")
+                unique_types = set(params["unique_test_types"])
+                missing.extend(_missing_pk_tests(attached[model.unique_id], unique_types))
             if missing:
                 details = ", ".join(missing)
                 findings.append(

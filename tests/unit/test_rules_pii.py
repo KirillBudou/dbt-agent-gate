@@ -11,7 +11,7 @@ from dbt_agent_gate.artifacts.catalog import merge_catalog, parse_catalog_data
 from dbt_agent_gate.artifacts.loader import LoadedProject, ProjectLoader
 from dbt_agent_gate.artifacts.manifest import parse_manifest_data
 from dbt_agent_gate.artifacts.schema_builder import build_mapping_schema
-from dbt_agent_gate.models.config import GateConfig, RuleOverride
+from dbt_agent_gate.models.config import GateConfig, PiiConfig, RuleOverride
 from dbt_agent_gate.models.diagnostics import Finding
 from dbt_agent_gate.rules import RuleEngine
 
@@ -33,6 +33,7 @@ def check(
     params: dict[str, Any] | None = None,
     catalog: dict[str, Any] | None = None,
     columns: dict[str, Any] | None = None,
+    pii: PiiConfig | None = None,
     **config: Any,
 ) -> list[Finding]:
     graph = parse_manifest_data(
@@ -68,7 +69,7 @@ def check(
     if catalog:
         graph = merge_catalog(graph, parse_catalog_data(catalog))
     schema = MappingSchema(dialect="snowflake") if empty_schema else build_mapping_schema(graph)
-    settings = GateConfig(rules={rule: RuleOverride(params=params or {})})
+    settings = GateConfig(pii=pii or PiiConfig(), rules={rule: RuleOverride(params=params or {})})
     loaded = LoadedProject(graph, settings, (MODEL,), schema)
     report = RuleEngine().evaluate_project(loaded, packs=["pii"])
     assert not report.parse_warnings
@@ -109,6 +110,95 @@ def test_wildcard_fallback_is_reported_once(rule: str) -> None:
     assert finding.lineage_trace[-1].column == "EMAIL"
 
 
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+@pytest.mark.parametrize(
+    ("incremental", "full", "branch"),
+    [("email", "sha2(email)", "incremental"), ("sha2(email)", "email", "full_refresh")],
+)
+def test_branch_specific_exposure(rule: str, incremental: str, full: str, branch: str) -> None:
+    projection = (
+        "{% if is_incremental() %}" + incremental + "{% else %}" + full + "{% endif %} as contact"
+    )
+    (finding,) = check(rule, projection=projection)
+    assert finding.message.endswith(f" (in {branch} branch).")
+    assert finding.metadata["branch"] == branch
+    assert finding.metadata["column"] == "CONTACT"
+
+
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+def test_incremental_only_projection_line(rule: str) -> None:
+    projection = "id\n{% if is_incremental() %}\n, email as contact\n{% endif %}"
+    (finding,) = check(rule, projection=projection)
+    assert finding.location and finding.location.start_line == 3
+    assert finding.metadata["branch"] == "incremental"
+
+
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+def test_safe_branch_suppression_cannot_hide_incremental_leak(rule: str) -> None:
+    projection = (
+        "\n{% if is_incremental() %}\nemail as contact\n{% else %}\n"
+        f"sha2(email) as contact -- dbt-agent-gate: ignore[{rule}]\n"
+        "{% endif %}"
+    )
+    (finding,) = check(rule, projection=projection)
+    assert finding.location and finding.location.start_line == 3
+    assert finding.metadata["branch"] == "incremental"
+
+
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+def test_full_refresh_hook_leaves_incremental_projection_unmasked(rule: str) -> None:
+    hook = (
+        "{% if not is_incremental() %}alter table {{ this }} modify column email "
+        "set masking policy m{% endif %}"
+    )
+    (finding,) = check(
+        rule,
+        projection="email {% if is_incremental() %}, id{% endif %}",
+        post_hook=hook,
+        columns={"email": TAGGED},
+    )
+    assert finding.metadata["branch"] == "incremental"
+
+
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+def test_shared_branch_outcomes(rule: str) -> None:
+    extra = " as contact {% if is_incremental() %}, id{% endif %}"
+    (finding,) = check(rule, projection="email" + extra)
+    assert "branch" not in finding.metadata and "branch" not in finding.message
+    assert not check(rule, projection="sha2(email)" + extra)
+
+
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "object_construct(*)",
+        "object_construct(stg_users.*)",
+        "object_construct_keep_null(*)",
+        "array_construct(*)",
+        "object_construct('k', id, 'rest', object_construct(*))",
+    ],
+)
+def test_nested_wildcard_exposure(rule: str, expr: str) -> None:
+    (finding,) = check(rule, projection=f"{expr} as payload")
+    assert finding.metadata["column"] == "PAYLOAD"
+    assert finding.lineage_trace[-1].classification == "transformed_pii"
+    assert finding.lineage_trace[0].column == "EMAIL"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "object_construct(* exclude (email))",
+        "object_construct(stg_users.* exclude (email))",
+        "count(*)",
+        "hash(*)",
+    ],
+)
+def test_nested_wildcard_protection(expr: str) -> None:
+    assert not check("PII-002", projection=f"{expr} as payload")
+
+
 def test_unmasked_mart_and_exposed_staging() -> None:
     for layer, exposed in (("marts", False), ("staging", True)):
         (finding,) = check("PII-002", layer=layer, exposed=exposed)
@@ -124,9 +214,59 @@ def test_masked_output_and_unexposed_intermediate() -> None:
     )
 
 
+@pytest.mark.parametrize("rule", ["PII-001", "PII-002"])
+@pytest.mark.parametrize(
+    ("action", "masked"),
+    [
+        ("tag finance.cost_center = 'sales'", False),
+        ("tag masked = 'true'", True),
+        ("tag governance.MASKED = 'true'", True),
+        ("masking policy governance.mask_email", True),
+    ],
+)
+def test_hook_masking_evidence(rule: str, action: str, masked: bool) -> None:
+    hook = "alter table {{ this }} modify column email set " + action
+    findings = check(rule, columns={"email": TAGGED}, post_hook=hook)
+    assert len(findings) == (0 if masked else 1)
+
+
+@pytest.mark.parametrize(
+    ("tag", "masked"),
+    [
+        ("governance.pii_mask", True),
+        ("gov_db.GOVERNANCE.PII_MASK", True),
+        ("finance.pii_mask", False),
+        ("pii_mask", False),
+        ('"governance.pii_mask"', False),
+        ('"Gov.Sec"."Mask"', True),
+        ('"Gov.Sec"."MASK"', False),
+    ],
+)
+def test_qualified_masking_hook_tags(tag: str, masked: bool) -> None:
+    pii = PiiConfig(masking_tags=("governance.pii_mask", '"Gov.Sec"."Mask"'))
+    hook = "alter table {{ this }} modify column email set tag " + tag + " = 'true'"
+    for rule in ("PII-001", "PII-002"):
+        findings = check(rule, columns={"email": TAGGED}, post_hook=hook, pii=pii)
+        assert len(findings) == (0 if masked else 1)
+
+
 def test_restricted_schema_and_macro_alone() -> None:
     assert not check("PII-002", exposed=True, params={"exclude_schemas": ["RePoRtS"]})
     assert check("PII-002", post_hook="{{ apply_masking_policy() }}")
+
+
+@pytest.mark.parametrize("tag", ['"WHERE"', 'gov."SELECT"'])
+def test_keyword_masking_tag(tag: str) -> None:
+    hook = f"alter table output modify column email set tag {tag} = 'true'"
+    assert not check("PII-002", post_hook=hook, pii=PiiConfig(masking_tags=(tag,)))
+
+
+def test_multiple_tag_assignments_and_removals() -> None:
+    prefix = "alter table output modify column email "
+    set_tags = prefix + "set tag governance.other = '1', governance.masked = 'true'"
+    unset_tags = prefix + "unset tag (governance.other, governance.masked)"
+    assert not check("PII-002", post_hook=set_tags)
+    assert check("PII-002", post_hook=[set_tags, unset_tags])
 
 
 def test_full_refresh_of_governed_table() -> None:
@@ -248,12 +388,62 @@ def test_draft_safe_outputs(projection: str) -> None:
     assert not RuleEngine().evaluate_sql(sql, packs=["pii"]).findings
 
 
+def test_draft_incremental_suspected_pii_and_deduplication() -> None:
+    sql = "select {% if is_incremental() %}EMAIL, ssn{% else %}email{% endif %} from t"
+    findings = RuleEngine().evaluate_sql(sql, packs=["pii"]).findings
+    assert sorted(f.metadata["column"] for f in findings) == ["email", "ssn"]
+
+
+@pytest.mark.parametrize("hashed", ["hash(id)", "hash(email)"])
+def test_suspected_pii_requires_protection_in_every_variant(hashed: str) -> None:
+    projection = "{% if is_incremental() %}id{% else %}" + hashed + "{% endif %} as customer_ssn"
+    (finding,) = check("PII-004", projection=projection)
+    assert finding.metadata["column"] == "CUSTOMER_SSN"
+    assert not check("PII-004", projection=projection.replace("%}id", "%}sha2(id)"))
+
+
 @pytest.mark.parametrize("expr", ["max(email)", "iff(ok, sha2(email,256), email)", "lower(email)"])
 def test_draft_leaking_expression(expr: str) -> None:
     sql = "\n".join(("select id,", expr, "as user_email from t"))
     (finding,) = RuleEngine().evaluate_sql(sql, packs=["pii"]).findings
     assert finding.rule_id == "PII-004"
     assert finding.location and finding.location.start_line == 2
+
+
+@pytest.mark.parametrize("documented", [False, True])
+@pytest.mark.parametrize("leak_line", [3, 5])
+def test_suspected_pii_line_tracks_unprotected_branch(documented: bool, leak_line: int) -> None:
+    safe = "hash(id) as customer_ssn -- dbt-agent-gate: ignore[PII-004]"
+    raw = "id as customer_ssn"
+    inc, full = (raw, safe) if leak_line == 3 else (safe, raw)
+    projection = "\n{% if is_incremental() %}\n" + inc + "\n{% else %}\n" + full + "\n{% endif %}"
+    columns: dict[str, Any] = {"customer_ssn": {}} if documented else {}
+    (finding,) = check("PII-004", projection=projection, columns=columns)
+    assert finding.location and finding.location.start_line == leak_line
+
+
+def test_suspected_pii_distinguishes_omitted_from_unknown_outputs() -> None:
+    projection = "{% if is_incremental() %}id{% else %}hash(id) as customer_ssn{% endif %}"
+    assert not check("PII-004", projection=projection)
+    assert check("PII-004", projection=projection.replace("%}id", "%}*"))
+
+
+@pytest.mark.parametrize(
+    "expr",
+    ["object_construct('k', hash(id), 'v', object_construct(*))", "array_construct(hash(id), *)"],
+)
+def test_suspected_pii_unprotected_wildcard_sibling(expr: str) -> None:
+    (finding,) = check(
+        "PII-004", projection=f"{expr} as customer_ssn", columns={"customer_ssn": {}}
+    )
+    assert finding.metadata["column"] == "customer_ssn"
+
+
+@pytest.mark.parametrize("source", ["a", "{{ ref('stg_users') }}"])
+def test_suspected_pii_union_count_with_raw_arm(source: str) -> None:
+    projection = "count(*) as ssn from SOURCE union all select ssn".replace("SOURCE", source)
+    (finding,) = check("PII-004", projection=projection)
+    assert finding.metadata["column"] == "SSN"
 
 
 def test_pii_cluster_expression() -> None:
@@ -524,9 +714,9 @@ def test_refresh_protection_tracks_multiple_tags_independently() -> None:
                     "config": {
                         "materialized": "table",
                         "post_hook": [
-                            "alter table {{ this }} modify column email set tag gov.a = '1'",
-                            "alter table {{ this }} modify column email set tag gov.b = '2'",
-                            "alter table {{ this }} modify column email unset tag (gov.a)",
+                            "alter table {{ this }} modify column email set tag gov.pii = '1'",
+                            "alter table {{ this }} modify column email set tag gov.masked = '2'",
+                            "alter table {{ this }} modify column email unset tag (gov.pii)",
                         ],
                     },
                 },
@@ -540,6 +730,31 @@ def test_refresh_protection_tracks_multiple_tags_independently() -> None:
         if f.rule_id == "PII-003"
     ]
     assert findings == []
+
+
+@pytest.mark.parametrize(
+    ("post_hook", "protected"),
+    [
+        ("alter table {{ this }} modify column email set tag finance.cost_center = 'sales'", False),
+        ("alter table {{ this }} modify column email set tag gov.pii = 'yes'", True),
+        ("alter table {{ this }} modify column email set tag gov.masked = 'true'", True),
+        (
+            [
+                "alter table {{ this }} modify column email set tag gov.masked = 'true'",
+                "alter table {{ this }} modify column email set tag finance.cost_center = 'sales'",
+                "alter table {{ this }} modify column email unset tag (gov.masked)",
+            ],
+            False,
+        ),
+    ],
+)
+def test_refresh_protection_ignores_unrelated_column_tags(
+    post_hook: str | list[str], protected: bool
+) -> None:
+    findings = check(
+        "PII-003", materialized="table", columns={"email": MASKED}, post_hook=post_hook
+    )
+    assert len(findings) == (0 if protected else 1)
 
 
 def test_undocumented_projection_and_local_protection() -> None:

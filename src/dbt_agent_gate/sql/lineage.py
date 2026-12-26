@@ -1,8 +1,9 @@
 """Column-level PII provenance across the local dbt graph."""
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from itertools import chain
 from typing import Literal
@@ -30,8 +31,9 @@ from dbt_agent_gate.models.config import PiiConfig
 from dbt_agent_gate.models.diagnostics import LineageHop
 
 from .ast import extract_hook_masking_targets, parse_snowflake_sql
-from .jinja import render_model_sql, select_analysis_sql
+from .jinja import RenderedSql, _rewrite_dbt_ctes, render_model_sql, select_analysis_sql
 
+_Branch = Literal["full_refresh", "incremental"]
 _Classification = Literal[
     "source_pii", "passthrough", "transformed_pii", "aggregated", "anonymized", "masked"
 ]
@@ -54,6 +56,7 @@ class ColumnPiiStatus(BaseModel):
     wildcard_unverified: bool = False
     lineage_trace: tuple[LineageHop, ...] = ()
     expression: str | None = None
+    branch: _Branch | None = None
 
 
 class ModelLineage(BaseModel):
@@ -129,6 +132,8 @@ class _Path:
     origin: ColumnPiiStatus
     kind: _Classification = "passthrough"
     unverified: bool = False
+    # Keep wildcard evidence through CTEs, even if SQLGlot finds an explicit sibling.
+    nested_star: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -136,6 +141,15 @@ class _Output:
     expression: exp.Expr
     paths: tuple[_Path, ...]
     missing_from_schema: bool = False
+    safe_star_only: bool = False
+
+    @classmethod
+    def combine(cls, items: Sequence["_Output"]) -> "_Output":
+        return cls(
+            items[0].expression,
+            tuple(path for item in items for path in item.paths),
+            safe_star_only=all(item.safe_star_only for item in items),
+        )
 
 
 def _function(func: exp.Func) -> str:
@@ -148,23 +162,30 @@ def _function(func: exp.Func) -> str:
     return func.sql_name().upper()
 
 
-def _through(path: _Path, expression: exp.Expr, column: exp.Column, hashes: set[str]) -> _Path:
-    """Classify one occurrence, stopping at this projection's boundary."""
-    kind = path.kind
-    current: exp.Expr | None = column
+def _protection(expression: exp.Expr, leaf: exp.Expr, hashes: set[str]) -> _Classification | None:
+    """Check only the functions enclosing this input within its projection."""
+    kind: _Classification | None = None
+    current: exp.Expr | None = leaf
     while current is not None:
         if isinstance(current, exp.Func):
             name = _function(current)
             if name in _AGGREGATES:
-                kind = "aggregated"
-            elif name in hashes and kind != "aggregated":
+                return "aggregated"
+            if name in hashes:
                 kind = "anonymized"
         if current is expression:
             break
         current = current.parent
+    return kind
+
+
+def _through(path: _Path, expression: exp.Expr, leaf: exp.Expr, hashes: set[str]) -> _Path:
+    kind = path.kind
+    if kind != "aggregated":
+        kind = _protection(expression, leaf, hashes) or kind
     if kind == "passthrough" and not isinstance(expression.unalias().unnest(), exp.Column):
         kind = "transformed_pii"
-    return _Path(path.origin, kind, path.unverified)
+    return _Path(path.origin, kind, path.unverified, path.nested_star or isinstance(leaf, exp.Star))
 
 
 def _status(
@@ -173,6 +194,7 @@ def _status(
     config: PiiConfig,
     hooks: AbstractSet[str],
     output: _Output | None = None,
+    branch: _Branch | None = None,
 ) -> ColumnPiiStatus:
     column = node.columns.get(name)
     metadata = column is not None and has_pii_metadata(column, config)
@@ -193,6 +215,10 @@ def _status(
         kind = "source_pii"
     elif paths:
         kind = "aggregated" if any(p.kind == "aggregated" for p in paths) else "anonymized"
+    elif output and output.safe_star_only:
+        # COUNT(*) and HASH(*) stay safe even without a known source column.
+        expr = output.expression.unalias().unnest()
+        kind = _protection(expr, expr, {f.upper() for f in config.anonymization_functions})
     if kind:
         if paths:
             # A single trace represents the strongest evidence, independent of set iteration.
@@ -228,6 +254,30 @@ def _status(
         wildcard_unverified=any(p.unverified for p in leaks),
         lineage_trace=trace,
         expression=expression,
+        branch=branch,
+    )
+
+
+def _merge_variants(variants: list[ColumnPiiStatus]) -> ColumnPiiStatus:
+    if len(variants) == 1 and variants[0].branch is None:
+        return variants[0]
+    active = [s for s in variants if s.is_pii and s.classification not in _SAFE]
+    if not active:
+        return variants[0].model_copy(update={"branch": None})
+    # Stable ties follow query order. Compiled fallback evidence has no branch of its own.
+    winner = min(
+        active,
+        key=lambda s: (s.is_masked, s.classification not in ("passthrough", "transformed_pii")),
+    )
+    branches = [
+        s.branch for s in active if s.branch is not None and s.is_masked == winner.is_masked
+    ]
+    return winner.model_copy(
+        update={
+            "branch": branches[0] if len(branches) == 1 else None,
+            "upstream_was_masked": any(s.upstream_was_masked for s in active),
+            "wildcard_unverified": any(s.wildcard_unverified for s in active),
+        }
     )
 
 
@@ -237,6 +287,23 @@ def _like(name: str, pattern: str) -> bool:
         str.maketrans({"*": "[*]", "?": "[?]", "[": "[[]", "%": "*", "_": "?"})
     )
     return fnmatchcase(name.upper(), glob)
+
+
+def _expand_star(
+    star: exp.Star, sources: dict[str, dict[str, _Output]], incomplete_sources: set[str]
+) -> tuple[list[tuple[str, _Output]], bool]:
+    qualifier = star.parent.table if isinstance(star.parent, exp.Column) else ""
+    aliases = [qualifier] if qualifier else list(sources)
+    incomplete = not aliases or any(a not in sources or a in incomplete_sources for a in aliases)
+    excluded = {c.name for c in star.args.get("except_") or ()}
+    pattern = star.args.get("ilike")
+    columns = [
+        (name, origin)
+        for alias in aliases
+        for name, origin in sources.get(alias, {}).items()
+        if name not in excluded and (not pattern or _like(name, pattern.name))
+    ]
+    return columns, incomplete
 
 
 def hook_targets_model(
@@ -276,13 +343,21 @@ def hook_targets_model(
 
 
 def active_hook_masking_targets(
-    model: ModelNode, graph: DbtProjectGraph
+    model: ModelNode, graph: DbtProjectGraph, *, incremental: bool = False
 ) -> set[tuple[str, str, str]]:
     """Replay hooks in order, tracking each tag independently of the masking policy."""
     active_targets: set[tuple[str, str, str]] = set()
     for hook in model.config.post_hooks:
         rendered = render_model_sql(hook.sql, graph=graph, model=model)
-        hook_sql = rendered.full_refresh_sql or hook.sql
+        hook_sql = (
+            rendered.incremental_sql
+            if incremental and rendered.incremental_sql is not None
+            else rendered.full_refresh_sql
+        )
+        if not hook_sql.strip():
+            if rendered.has_is_incremental_call:
+                continue
+            hook_sql = hook.sql
         for target in extract_hook_masking_targets(hook_sql):
             if not hook_targets_model(target.table_relation, model, graph):
                 continue
@@ -296,6 +371,55 @@ def active_hook_masking_targets(
             else:
                 active_targets.discard(key)
     return active_targets
+
+
+_TAG_PART = re.compile(r'\s*("(?:[^"]|"")*"|[a-zA-Z_][a-zA-Z_0-9$]*)\s*')
+
+
+def _tag_parts(name: str) -> tuple[str, ...]:
+    # A normalized quoted keyword (e.g. "WHERE") is not a parseable bare table.
+    parts = []
+    pos = 0
+    while match := _TAG_PART.match(name, pos):
+        parts.append(normalize_snowflake_identifier(match[1]))
+        pos = match.end()
+        if pos == len(name):
+            return tuple(parts)
+        if name[pos] != ".":
+            break
+        pos += 1
+    return ()
+
+
+def _matches_tag_list(target_name: str, allowed_tags: Iterable[str]) -> bool:
+    target = _tag_parts(target_name)
+    return any(target[-len(parts) :] == parts for tag in allowed_tags if (parts := _tag_parts(tag)))
+
+
+def is_masking_hook_target(kind: str, target_name: str, pii_config: PiiConfig) -> bool:
+    if kind != "tag":
+        return kind == "masking_policy"
+    return _matches_tag_list(target_name, pii_config.masking_tags)
+
+
+def is_governance_hook_target(kind: str, target_name: str, pii_config: PiiConfig) -> bool:
+    if kind != "tag":
+        return kind == "masking_policy"
+    return _matches_tag_list(target_name, (*pii_config.masking_tags, *pii_config.pii_tags))
+
+
+_JINJA_BLOCK = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+_STUB_CONTEXT = re.compile(r"\b(?:target|flags|execute)\b")
+
+
+def _has_render_stubs(rendered: RenderedSql) -> bool:
+    # var(), env_var() and stubbed dbt context can change a branch without a SQL placeholder.
+    return (
+        bool(rendered.warnings)
+        or "__dbt_stub_" in rendered.full_refresh_sql + (rendered.incremental_sql or "")
+        or any(call.name in ("var", "env_var") for call in rendered.macro_calls)
+        or any(_STUB_CONTEXT.search(block) for block in _JINJA_BLOCK.findall(rendered.raw_code))
+    )
 
 
 class _Tracer:
@@ -349,45 +473,46 @@ class _Tracer:
     def _scope_outputs(self, query: exp.Expr) -> dict[str, _Output]:
         """Independent bottom-up scope trace for unresolved lineage nodes and partial stars."""
         outputs: dict[Scope, dict[str, _Output]] = {}
+        incomplete_scopes: set[Scope] = set()
+        # Only top-level stars can change the positions of a UNION arm's outputs.
+        incomplete_star_scopes: set[Scope] = set()
         result: dict[str, _Output] = {}
         for scope in traverse_scope(query):
             result = outputs[scope] = {}
             if scope.set_operation_scopes:
                 arms = [outputs[s] for s in scope.set_operation_scopes]
                 by_name = bool(scope.expression.args.get("by_name"))
-                incomplete = [
-                    any(
-                        item.expression.is_star and any(p.unverified for p in item.paths)
-                        for item in arm.values()
-                    )
-                    for arm in arms
-                ]
+                incomplete = [s in incomplete_star_scopes for s in scope.set_operation_scopes]
+                if any(s in incomplete_scopes for s in scope.set_operation_scopes):
+                    incomplete_scopes.add(scope)
+                if any(incomplete):
+                    incomplete_star_scopes.add(scope)
                 if by_name or all(incomplete):
                     for name in dict.fromkeys(n for arm in arms for n in arm):
                         matching = [arm[name] for arm in arms if name in arm]
-                        result[name] = _Output(
-                            matching[0].expression,
-                            tuple(p for item in matching for p in item.paths),
-                        )
+                        result[name] = _Output.combine(matching)
                 else:
                     complete_arms = [
                         arm for arm, inc in zip(arms, incomplete, strict=True) if not inc
                     ]
                     base = complete_arms[0]
+                    unknown_positions = any(incomplete)
                     for name, pair in zip(
                         base,
                         zip(*(arm.values() for arm in complete_arms), strict=False),
                         strict=False,
                     ):
-                        result[name] = _Output(
-                            pair[0].expression, tuple(p for item in pair for p in item.paths)
-                        )
+                        combined = _Output.combine(pair)
+                        # An unresolved arm may contribute a raw value at any position.
+                        if unknown_positions and combined.safe_star_only:
+                            combined = replace(combined, safe_star_only=False)
+                        result[name] = combined
                     for arm, inc in zip(arms, incomplete, strict=True):
                         if not inc:
                             continue
                         for name, item in arm.items():
                             prior = result.get(name)
-                            marked = tuple(_Path(p.origin, p.kind, True) for p in item.paths)
+                            marked = tuple(replace(p, unverified=True) for p in item.paths)
                             if prior is not None:
                                 result[name] = _Output(prior.expression, prior.paths + marked)
                             elif any(p.origin.is_pii for p in marked):
@@ -396,49 +521,112 @@ class _Tracer:
             if not isinstance(scope.expression, exp.Select):
                 continue
             sources = {}
+            incomplete_sources: set[str] = set()
             for alias, (_, src) in scope.selected_sources.items():
                 if isinstance(src, Scope):
                     base_cols = outputs.get(src, {})
-                    pivots = (
-                        src.expression.parent.args.get("pivots")
-                        if isinstance(src.expression.parent, exp.Subquery)
-                        else None
-                    )
-                    sources[alias] = self._apply_pivots(base_cols, pivots) if pivots else base_cols
+                    parent = src.expression.parent
+                    if isinstance(parent, (exp.CTE, exp.Subquery)):
+                        alias_expr = parent.args.get("alias")
+                        if isinstance(alias_expr, exp.TableAlias) and alias_expr.columns:
+                            names = iter(col.name for col in alias_expr.columns)
+                            base_cols = {next(names, name): col for name, col in base_cols.items()}
+                    if src in incomplete_scopes:
+                        incomplete_sources.add(alias)
+                    pivots = parent.args.get("pivots") if isinstance(parent, exp.Subquery) else None
                 elif isinstance(src, exp.Table):
                     base_cols = self._table(src)
                     pivots = src.args.get("pivots")
-                    sources[alias] = self._apply_pivots(base_cols, pivots) if pivots else base_cols
+                else:
+                    base_cols = {}
+                    pivots = None
+                if not base_cols or any(col.missing_from_schema for col in base_cols.values()):
+                    incomplete_sources.add(alias)
+                sources[alias] = self._apply_pivots(base_cols, pivots) if pivots else base_cols
+            subquery_map = {
+                sub.expression.parent: sub
+                for sub in scope.subquery_scopes
+                if isinstance(sub.expression.parent, exp.Subquery)
+            }
             for item in scope.expression.expressions:
                 star = item.this if isinstance(item, exp.Column) else item
                 if isinstance(star, exp.Star):
-                    excluded = {c.name for c in star.args.get("except_") or ()}
+                    expanded, partial = _expand_star(star, sources, incomplete_sources)
+                    if partial:
+                        incomplete_scopes.add(scope)
+                        incomplete_star_scopes.add(scope)
                     rename = {c.this.name: c.alias for c in star.args.get("rename") or ()}
-                    pattern = star.args.get("ilike")
-                    for alias, cols in sources.items():
-                        if isinstance(item, exp.Column) and item.table != alias:
-                            continue
-                        for name, origin in cols.items():
-                            if name in excluded or (pattern and not _like(name, pattern.name)):
-                                continue
-                            output_name = rename.get(name, name)
-                            prior = result.get(output_name)
-                            star_paths = tuple(
-                                _Path(p.origin, p.kind, p.unverified or origin.missing_from_schema)
-                                for p in origin.paths
-                            )
+                    replaced = {c.alias: c for c in star.args.get("replace") or () if c.alias}
+                    for name, origin in expanded:
+                        output_name = rename.get(name, name)
+                        prior = result.get(output_name)
+                        if name in replaced:
+                            rep_item = replaced[name]
+                            rep_paths: list[_Path] = []
+                            for col in find_all_in_scope(rep_item, exp.Column):
+                                if isinstance(col.this, exp.Star) or col.find_ancestor(exp.Star):
+                                    continue
+                                for alias, cols in sources.items():
+                                    if (not col.table or col.table == alias) and col.name in cols:
+                                        rep_paths.extend(
+                                            _through(p, rep_item, col, self.hashes)
+                                            for p in cols[col.name].paths
+                                        )
                             result[output_name] = _Output(
-                                item, (prior.paths if prior else ()) + star_paths
+                                rep_item, (prior.paths if prior else ()) + tuple(rep_paths)
                             )
+                            continue
+                        star_paths = tuple(
+                            replace(p, unverified=True) if origin.missing_from_schema else p
+                            for p in origin.paths
+                        )
+                        result[output_name] = _Output(
+                            item, (prior.paths if prior else ()) + star_paths
+                        )
                     continue
+                output_name = item.output_name or f"_COL_{len(result)}"
                 paths: list[_Path] = []
                 for col in find_all_in_scope(item, exp.Column):
+                    if isinstance(col.this, exp.Star) or col.find_ancestor(exp.Star):
+                        continue
                     for alias, cols in sources.items():
                         if (not col.table or col.table == alias) and col.name in cols:
                             paths.extend(
                                 _through(p, item, col, self.hashes) for p in cols[col.name].paths
                             )
-                result[item.output_name or f"_COL_{len(result)}"] = _Output(item, tuple(paths))
+                for nested in find_all_in_scope(item, exp.Star, exp.Subquery):
+                    if isinstance(nested, exp.Star):
+                        expanded, partial = _expand_star(nested, sources, incomplete_sources)
+                    elif isinstance(nested, exp.Subquery) and (
+                        sub_scope := subquery_map.get(nested)
+                    ):
+                        expanded = list(outputs.get(sub_scope, {}).items())
+                        partial = sub_scope in incomplete_scopes
+                    else:
+                        continue
+                    unverified = partial and not _protection(item, nested, self.hashes)
+                    if unverified:
+                        self.warnings.append(
+                            f"Incomplete wildcard expansion in {output_name} "
+                            f"({item.sql('snowflake', comments=False)})"
+                        )
+                        incomplete_scopes.add(scope)
+                    for _, origin in expanded:
+                        for p in origin.paths:
+                            path = (
+                                replace(p, unverified=True)
+                                if origin.missing_from_schema or unverified
+                                else p
+                            )
+                            paths.append(_through(path, item, nested, self.hashes))
+                expr = item.unalias().unnest()
+                safe_star_only = (
+                    not paths
+                    and isinstance(expr, exp.Func)
+                    and any(arg.is_star for arg in expr.iter_expressions())
+                    and bool(_protection(expr, expr, self.hashes))
+                )
+                result[output_name] = _Output(item, tuple(paths), safe_star_only=safe_star_only)
         return result
 
     def _apply_pivots(
@@ -527,6 +715,11 @@ class _Tracer:
                 for c in node.expression.find_all(exp.Column)
                 if reference in (c.sql(comments=False), f"{c.table}.{c.name}", c.name)
             ]
+            if columns:
+                # SQLGlot can link EXCLUDE identifiers as if they were projected inputs.
+                columns = [c for c in columns if not c.is_star and not c.find_ancestor(exp.Star)]
+                if not columns:
+                    continue
             for path in self._paths(child):
                 if not columns:
                     if isinstance(node.expression.unalias(), exp.Exists):
@@ -589,37 +782,103 @@ class _Tracer:
                 if alternative:
                     if not paths or (chained_pivot and alternative.paths):
                         paths = alternative.paths
+                    elif any(p.nested_star for p in alternative.paths) or (
+                        not alternative.expression.is_star
+                        and any(find_all_in_scope(alternative.expression, exp.Star, exp.Subquery))
+                    ):
+                        paths = tuple(dict.fromkeys((*paths, *alternative.paths)))
                     else:
                         paths += tuple(p for p in alternative.paths if p.unverified)
-                result[name] = _Output(item, paths)
+                result[name] = _Output(
+                    item, paths, safe_star_only=bool(alternative and alternative.safe_star_only)
+                )
         for name, output in fallback.items():
             if name not in result:
                 if output.expression.is_star:
                     output = _Output(
                         output.expression,
-                        tuple(_Path(p.origin, p.kind, True) for p in output.paths),
+                        tuple(replace(p, unverified=True) for p in output.paths),
                     )
                 result[name] = output
         return result
 
+    def _queries(self, node: ModelNode) -> Iterator[tuple[_Branch | None, exp.Expr]]:
+        if not node.is_sql:
+            return
+        rendered = render_model_sql(node.raw_code, graph=self.graph, model=node)
+        self.warnings.extend(rendered.warnings)
+
+        def parse(sql: str) -> exp.Expr | None:
+            parsed = parse_snowflake_sql(sql, raw_sql=node.raw_code)
+            self.warnings.extend(parsed.parse_warnings)
+            return parsed.primary
+
+        full, delta = rendered.full_refresh_sql, rendered.incremental_sql
+        yielded_sql: set[str] = set()
+        if rendered.has_is_incremental_call and delta is not None:
+            refresh = parse(full)
+            incremental = parse(delta) if delta != full else None
+            if refresh is not None:
+                yielded_sql.add(full)
+                yield "full_refresh" if delta != full else None, refresh
+            if incremental is not None:
+                yielded_sql.add(delta)
+                yield "incremental", incremental
+            incomplete_render = (
+                refresh is None
+                or (delta != full and incremental is None)
+                or _has_render_stubs(rendered)
+            )
+            if not incomplete_render:
+                return
+        candidates = [select_analysis_sql(node, rendered, graph=self.graph)]
+        if delta is not None and node.compiled_code and node.compiled_code.strip():
+            candidates.append(_rewrite_dbt_ctes(node.compiled_code, self.graph, model=node))
+        for sql in candidates:
+            if sql not in yielded_sql and (query := parse(sql)) is not None:
+                yielded_sql.add(sql)
+                yield None, query
+
     def model(self, node: ModelNode) -> ModelLineage:
         self.warnings = []
-        hooks = {col for col, _, _ in active_hook_masking_targets(node, self.graph)}
-        columns = {name: _status(node, name, self.config, hooks) for name in node.columns}
-        query = None
-        if node.is_sql:
-            rendered = render_model_sql(node.raw_code, graph=self.graph, model=node)
-            parsed = parse_snowflake_sql(
-                select_analysis_sql(node, rendered, graph=self.graph), raw_sql=node.raw_code
-            )
-            self.warnings.extend((*rendered.warnings, *parsed.parse_warnings))
-            query = parsed.primary
-        if query is not None:
+
+        def masked_columns(*, incremental: bool) -> set[str]:
+            targets = active_hook_masking_targets(node, self.graph, incremental=incremental)
+            return {
+                col
+                for col, kind, target in targets
+                if is_masking_hook_target(kind, target, self.config)
+            }
+
+        full_hooks = masked_columns(incremental=False)
+        inc_hooks = masked_columns(incremental=True)
+        shared_hooks = full_hooks & inc_hooks
+        conditional_hooks = full_hooks ^ inc_hooks
+        columns = {name: _status(node, name, self.config, shared_hooks) for name in node.columns}
+        variants: dict[str, list[ColumnPiiStatus]] = {}
+        for branch, query in self._queries(node):
+            hooks = inc_hooks if branch == "incremental" else full_hooks
             try:
                 for name, output in self._trace(query).items():
-                    columns[name] = _status(node, name, self.config, hooks, output)
+                    statuses = variants.setdefault(name, [])
+                    if (
+                        branch is None
+                        and node.config.materialized == "incremental"
+                        and name in conditional_hooks
+                    ):
+                        # A shared SELECT can still have two different post-hook outcomes.
+                        statuses.append(
+                            _status(node, name, self.config, full_hooks, output, "full_refresh")
+                        )
+                        statuses.append(
+                            _status(node, name, self.config, inc_hooks, output, "incremental")
+                        )
+                    else:
+                        statuses.append(_status(node, name, self.config, hooks, output, branch))
             except _TRACE_ERRORS as exc:
                 self.warnings.append(f"Unable to resolve query scopes: {exc}")
+        for name, statuses in variants.items():
+            columns[name] = _merge_variants(statuses)
         self.known[node.unique_id] = columns
         return ModelLineage(
             model_id=node.unique_id,

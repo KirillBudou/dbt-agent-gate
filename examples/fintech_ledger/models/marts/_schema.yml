@@ -22,6 +22,8 @@ models:
       - name: country_code
         data_type: VARCHAR
         description: Customer ISO country code
+        data_tests:
+          - not_null
       - name: payment_count
         data_type: NUMBER(38,0)
         description: Distinct settled payment count

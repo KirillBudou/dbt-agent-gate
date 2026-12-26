@@ -139,25 +139,118 @@ def test_missing_mart_contract() -> None:
     assert all(term in finding.message for term in ("contract", "unique", "not_null"))
 
 
+def _check_key(
+    unique: str, kwargs: dict[str, Any], *not_null: str, other_unique: str | None = None
+) -> list[Finding]:
+    nodes: dict[str, Any] = {
+        "test.shop.u": {"test_metadata": {"name": unique, "kwargs": kwargs}, "attached_node": MODEL}
+    }
+    if other_unique:
+        nodes["test.shop.u2"] = {
+            "test_metadata": {"name": "unique"},
+            "column_name": other_unique,
+            "attached_node": MODEL,
+        }
+    for index, column in enumerate(not_null):
+        nodes[f"test.shop.n{index}"] = {
+            "test_metadata": {"name": "not_null"},
+            "column_name": column,
+            "depends_on": {"nodes": [MODEL, UPSTREAM]},
+        }
+    params = {"unique_test_types": [unique]} if unique == "team_key" else {}
+    return check("MED-004", nodes=nodes, config={"contract": {"enforced": True}}, params=params)
+
+
+@pytest.mark.parametrize(
+    ("unique", "kwargs"),
+    [
+        ("unique", {"column_name": "id"}),
+        ("unique_combination_of_columns", {"combination_of_columns": ["id", "region"]}),
+        (
+            "dbt_expectations.expect_compound_columns_to_be_unique",
+            {"column_list": ["id", "region"]},
+        ),
+        ("team_key", {}),
+    ],
+)
+def test_contract_with_attached_and_dependency_tests(unique: str, kwargs: dict[str, Any]) -> None:
+    assert not _check_key(unique, kwargs, "id", "region")
+
+
+@pytest.mark.parametrize(
+    ("key", "not_null", "matches"),
+    [
+        ("id", "created_at", False),
+        ("id", "id", True),
+        ("id", "ID", True),
+        ('"Id"', "id", False),
+        ('"Id"', '"Id"', True),
+    ],
+)
+def test_contract_matches_snowflake_key(key: str, not_null: str, matches: bool) -> None:
+    findings = _check_key("unique", {"column_name": key}, not_null)
+    if matches:
+        assert not findings
+    else:
+        (finding,) = findings
+        assert "not_null" in finding.message and key.strip('"').upper() in finding.message.upper()
+
+
+@pytest.mark.parametrize(
+    ("unique", "argument", "first", "second"),
+    [
+        (
+            "dbt_utils.unique_combination_of_columns",
+            "combination_of_columns",
+            "revenue_date",
+            "country_code",
+        ),
+        ("dbt_expectations.expect_compound_columns_to_be_unique", "column_list", "a", "b"),
+    ],
+)
+def test_contract_requires_every_key_column(
+    unique: str, argument: str, first: str, second: str
+) -> None:
+    kwargs = {argument: [first, second]}
+    (finding,) = _check_key(unique, kwargs, first)
+    assert "not_null" in finding.message and second.upper() in finding.message
+    assert not _check_key(unique, kwargs, first, second)
+
+
+@pytest.mark.parametrize("tenant", ["tenantId", '"tenantId"'])
+def test_contract_respects_quote_columns_on_composite_key(tenant: str) -> None:
+    unique = "dbt_utils.unique_combination_of_columns"
+    kwargs = {"combination_of_columns": ["orderId", tenant], "quote_columns": True}
+    assert not _check_key(unique, kwargs, '"orderId"', '"tenantId"')
+    (finding,) = _check_key(unique, kwargs, "orderId", '"tenantId"')
+    assert "not_null" in finding.message and "orderId" in finding.message
+
+
+def test_contract_accepts_any_complete_key() -> None:
+    assert not _check_key("unique", {"column_name": "email"}, "id", other_unique="id")
+
+
+def test_contract_custom_key_respects_explicit_columns() -> None:
+    kwargs = {"columns": ("id", "region", "REGION"), "column_name": "id"}
+    (finding,) = _check_key("team_key", kwargs, "id")
+    assert "not_null" in finding.message and finding.message.count("REGION") == 1
+    assert not _check_key("team_key", kwargs, "id", "region")
+    (finding,) = _check_key("team_key", {})
+    assert "not_null" in finding.message
+
+
 @pytest.mark.parametrize(
     "unique",
     [
         "unique",
         "unique_combination_of_columns",
+        "dbt_utils.unique_combination_of_columns",
         "dbt_expectations.expect_compound_columns_to_be_unique",
-        "team_key",
     ],
 )
-def test_contract_with_attached_and_dependency_tests(unique: str) -> None:
-    nodes = {
-        "test.shop.u": {"test_metadata": {"name": unique}, "attached_node": MODEL},
-        "test.shop.n": {
-            "test_metadata": {"name": "not_null"},
-            "depends_on": {"nodes": [MODEL, UPSTREAM]},
-        },
-    }
-    params = {"unique_test_types": [unique]} if unique == "team_key" else {}
-    assert not check("MED-004", nodes=nodes, config={"contract": {"enforced": True}}, params=params)
+def test_contract_builtin_unique_requires_key_metadata(unique: str) -> None:
+    (finding,) = _check_key(unique, {}, "id")
+    assert "not_null test matching the unique key" in finding.message
 
 
 def test_ephemeral_and_tagged_contracts() -> None:

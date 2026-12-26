@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from dbt_agent_gate.artifacts.catalog import parse_catalog_data
 from dbt_agent_gate.artifacts.loader import ProjectLoader
 from dbt_agent_gate.artifacts.manifest import (
     ArtifactParseError,
@@ -225,10 +226,90 @@ def test_legacy_sql_and_unknown_metadata(manifest_dir: Path) -> None:
     assert graph.warnings and "v9" in graph.warnings[0]
     assert graph.models[STAGE].raw_code == "select {{ 1 }} as order_id"
     assert graph.models[STAGE].compiled_code == "select 1 as order_id"
+    shorthand = parse_manifest_data({"metadata": {"dbt_schema_version": "v9"}, "nodes": {}})
+    assert "v9" in shorthand.warnings[0]
     assert parse_manifest_data({"nodes": {}}).warnings
     assert not parse_manifest_data(
         {"metadata": {"dbt_schema_version": "v10"}, "nodes": {}}
     ).warnings
+
+
+def test_catalog_is_not_a_manifest() -> None:
+    example = Path(__file__).resolve().parents[2] / "examples" / "fintech_ledger"
+    with pytest.raises(ArtifactParseError, match=r"catalog schema.*--catalog.*--manifest"):
+        parse_manifest(example / "fixtures" / "bad_agent_pr" / "catalog.json")
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "https://schemas.getdbt.com/dbt/run-results/v6.json",
+        "https://schemas.getdbt.com/dbt/sources/v3.json",
+        "https://schemas.getdbt.com/dbt/other-artifact/v1.json",
+        "catalog/v1",
+        "run-results/v6",
+        "run_results/v6",
+        "sources/v3",
+        "semantic-manifest/v1",
+        "semantic_manifest/v1",
+    ],
+)
+def test_wrong_manifest_schema_precedes_missing_nodes(tmp_path: Path, version: str) -> None:
+    path = tmp_path / "artifact.json"
+    path.write_text(json.dumps({"metadata": {"dbt_schema_version": version}, "results": []}))
+    with pytest.raises(ArtifactParseError, match=r"Expected a dbt manifest.*--manifest") as exc:
+        parse_manifest(path)
+    assert version in str(exc.value)
+
+
+def test_manifest_is_not_a_catalog(manifest_dir: Path) -> None:
+    raw = json.loads((manifest_dir / "manifest_v11.json").read_text(encoding="utf-8"))
+    with pytest.raises(ArtifactParseError, match=r"manifest schema.*--manifest"):
+        parse_catalog_data(raw)
+
+
+@pytest.mark.parametrize("version", ["run-results/v6", "sources/v3"])
+def test_wrong_catalog_schema(version: str) -> None:
+    with pytest.raises(ArtifactParseError, match=r"Expected a dbt catalog.*catalog\.json"):
+        parse_catalog_data({"metadata": {"dbt_schema_version": version}, "nodes": {}})
+
+
+@pytest.mark.parametrize("uid", [STAGE, SEED, SNAPSHOT, SOURCE])
+def test_infer_project_from_enabled_relations(uid: str) -> None:
+    disabled = {"package_name": "vendor", "config": {"enabled": False}}
+    raw: dict[str, Any] = {
+        "metadata": {"project_name": "  ", "dbt_schema_version": "v12"},
+        "nodes": {MART: {}, PACKAGE: disabled, "test.vendor.check": {"package_name": "vendor"}},
+        "sources": {SOURCE: {}, "source.vendor.raw.other": disabled},
+    }
+    raw["sources" if uid == SOURCE else "nodes"][uid] = {"package_name": "shop"}
+    graph = parse_manifest_data(raw)
+    assert (
+        graph.project_name
+        == graph.models[MART].package_name
+        == graph.sources[SOURCE].package_name
+        == "shop"
+    )
+    assert graph.warnings == (
+        "Manifest metadata.project_name is missing; inferred root package 'shop'.",
+    )
+    assert MART in ProjectLoader.select_models(graph, GateConfig())
+
+
+def test_missing_project_with_multiple_packages() -> None:
+    with pytest.raises(ArtifactParseError, match=r"metadata\.project_name.*shop, vendor"):
+        parse_manifest_data(
+            {"nodes": {PACKAGE: {"package_name": "vendor"}, STAGE: {"package_name": "shop"}}}
+        )
+
+
+def test_model_selection_requires_project_for_packaged_models(v11_graph: DbtProjectGraph) -> None:
+    graph = v11_graph.model_copy(update={"project_name": ""})
+    with pytest.raises(ArtifactParseError, match=r"project_name.*shop"):
+        ProjectLoader.select_models(graph, GateConfig())
+    with pytest.raises(ArtifactParseError, match=r"project_name.*shop"):
+        ProjectLoader.select_models(graph, GateConfig(include_packages=("vendor",)))
+    assert STAGE in ProjectLoader.select_models(graph, GateConfig(include_packages=("shop",)))
 
 
 def test_explicit_edges_and_ignored_nodes() -> None:
@@ -261,6 +342,7 @@ def test_manifest_file_errors(manifest_dir: Path, name: str) -> None:
         [],
         {},
         {"nodes": []},
+        {"metadata": {"project_name": 42}, "nodes": {}},
         {"nodes": {STAGE: 42}},
         {"nodes": {STAGE: {"tags": 42}}},
         {"nodes": {STAGE: {"name": 42}}},
@@ -470,6 +552,33 @@ def test_unusable_relation_name_does_not_override_fields(rendered: str) -> None:
     )
     assert graph.models[STAGE].fqn == "DB.STAGE.ORDERS"
     assert graph.relation_index["DB.STAGE.ORDERS"] == STAGE
+
+
+@pytest.mark.parametrize("keys", [("post-hook",), ("post_hook",), ("post-hook", "post_hook")])
+def test_repeated_masking_hooks_preserve_order(keys: tuple[str, ...]) -> None:
+    unset = "ALTER TABLE users MODIFY COLUMN email UNSET MASKING POLICY"
+    apply = "ALTER TABLE users MODIFY COLUMN email SET MASKING POLICY mask_email"
+    config = {key: [unset, apply, unset] for key in keys}
+    graph = parse_manifest_data({"nodes": {STAGE: {"config": config}}})
+    assert tuple(h.sql for h in graph.models[STAGE].config.post_hooks) == (unset, apply, unset)
+
+
+def test_partially_mirrored_hooks_preserve_final_unset() -> None:
+    unset = "ALTER TABLE users MODIFY COLUMN email UNSET MASKING POLICY"
+    apply = "ALTER TABLE users MODIFY COLUMN email SET MASKING POLICY mask_email"
+    config = {"post-hook": [unset], "post_hook": [apply, unset]}
+    graph = parse_manifest_data({"nodes": {STAGE: {"config": config}}})
+    assert tuple(h.sql for h in graph.models[STAGE].config.post_hooks) == (unset, apply, unset)
+
+
+def test_hook_merge_keeps_unmatched_repeats_in_secondary_order() -> None:
+    config = {"pre-hook": "call a()", "pre_hook": ["call a()", "call b()", "call a()"]}
+    graph = parse_manifest_data({"nodes": {STAGE: {"config": config}}})
+    assert tuple(h.sql for h in graph.models[STAGE].config.pre_hooks) == (
+        "call a()",
+        "call b()",
+        "call a()",
+    )
 
 
 def test_hooks_merge_both_spellings_in_order() -> None:

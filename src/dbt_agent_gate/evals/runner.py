@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from decimal import InvalidOperation
+from decimal import DecimalException
 from graphlib import CycleError, TopologicalSorter
 from math import isfinite
 from pathlib import Path
@@ -88,6 +88,22 @@ def _targets(case: AssertionSpec) -> tuple[str, ...]:
     return (case.model,)
 
 
+def _check_relation_collisions(relation_owners: dict[str, dict[str, str]]) -> None:
+    collisions = sorted(
+        (physical, owners) for physical, owners in relation_owners.items() if len(owners) > 1
+    )
+    if collisions:
+        physical, owners = collisions[0]
+        ordered = sorted(owners.items())
+        fqns = set(owners.values())
+        if len(fqns) == 1:
+            ids = ", ".join(uid for uid, _ in ordered)
+            entries = f"{ids} ({next(iter(fqns))})"
+        else:
+            entries = ", ".join(f"{uid} ({fqn})" for uid, fqn in ordered)
+        raise EvalConfigError(f"DuckDB relation collision: {entries} map to {physical}")
+
+
 class _Failure(Exception):
     def __init__(
         self, reason: str, node: ModelNode | SourceNode | None = None, sql: str | None = None
@@ -152,6 +168,40 @@ class _Session:
                     pending.append(self.resolve(key))
                 except _Failure as exc:
                     self.errors[key] = exc
+
+        parents: dict[str, tuple[str, ...]] = {}
+        nodes_by_uid: dict[str, ModelNode | SourceNode] = {}
+        relation_owners: dict[str, dict[str, str]] = {}
+        while pending:
+            uid = pending.pop()
+            if uid in parents:
+                continue
+            node = self.graph.models.get(uid) or self.graph.sources.get(uid)
+            parents[uid] = ()
+            try:
+                if node is None:
+                    raise ValueError(f"Missing fixture or manifest dependency: {uid}")
+                name = node.alias if isinstance(node, ModelNode) else node.identifier
+                # Distinct nodes can share an FQN or collide in DuckDB's default schema.
+                physical = format_duckdb_relation(node.database, node.schema_name or "main", name)
+                relation_owners.setdefault(physical, {})[uid] = node.fqn
+                nodes_by_uid[uid] = node
+                if uid in fixtures:
+                    continue
+                if isinstance(node, ModelNode) and not node.is_sql:
+                    raise ValueError(f"Provide a fixture for {node.language} model {uid}")
+                if isinstance(node, SourceNode) or not (
+                    (node.compiled_code or "").strip() or node.raw_code.strip()
+                ):
+                    raise ValueError(f"Missing fixture for {uid}")
+                parents[uid] = self.graph.parent_map.get(uid, node.depends_on_nodes)
+                pending.extend(parents[uid])
+            except ValueError as exc:
+                self.errors[uid] = _Failure(str(exc), node)
+
+        _check_relation_collisions(relation_owners)
+
+        for case in cases:
             if isinstance(case, RowsetSnapshotAssertion) and case.expected_file is not None:
                 try:
                     self.snapshots[case.id] = read_snapshot(
@@ -163,46 +213,22 @@ class _Session:
                 except (OSError, ValueError, duckdb.Error) as exc:
                     self.snapshots[case.id] = _Failure(str(exc))
 
-        parents: dict[str, tuple[str, ...]] = {}
-        relations: dict[str, str] = {}
-        while pending:
-            uid = pending.pop()
-            if uid in parents:
+        for uid, node in nodes_by_uid.items():
+            if uid in self.errors:
                 continue
-            node = self.graph.models.get(uid) or self.graph.sources.get(uid)
-            parents[uid] = ()
             try:
-                if node is None:
-                    raise ValueError(f"Missing fixture or manifest dependency: {uid}")
-                name = node.alias if isinstance(node, ModelNode) else node.identifier
-                # Resolve implicit DuckDB namespaces too. Never let a suffix collision
-                # replace a different Snowflake relation in this session.
-                physical = format_duckdb_relation(node.database, node.schema_name or "main", name)
-                previous = relations.setdefault(physical, node.fqn)
-                if previous != node.fqn:
-                    raise EvalConfigError(
-                        f"DuckDB relation collision: {previous} and {node.fqn} map to {physical}"
-                    )
                 if uid in fixtures:
                     load_fixture_into_duckdb(
                         self.conn,
                         database=node.database,
                         schema=node.schema_name,
-                        table_name=name,
+                        table_name=node.alias if isinstance(node, ModelNode) else node.identifier,
                         spec=fixtures[uid],
                         fixtures_base_dir=base,
                         suite_root=suite_root,
                     )
-                elif isinstance(node, ModelNode) and not node.is_sql:
-                    raise ValueError(f"Provide a fixture for {node.language} model {uid}")
-                elif isinstance(node, SourceNode) or not (
-                    (node.compiled_code or "").strip() or node.raw_code.strip()
-                ):
-                    raise ValueError(f"Missing fixture for {uid}")
                 else:
                     ensure_namespace(self.conn, node.database, node.schema_name)
-                    parents[uid] = self.graph.parent_map.get(uid, node.depends_on_nodes)
-                    pending.extend(parents[uid])
             except (OSError, ValueError, duckdb.Error) as exc:
                 self.errors[uid] = _Failure(str(exc), node)
 
@@ -326,7 +352,7 @@ def _evaluate(
         _Failure,
         TranspilationError,
         duckdb.Error,
-        InvalidOperation,
+        DecimalException,
         TypeError,
         ValueError,
     ) as exc:

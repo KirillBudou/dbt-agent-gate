@@ -5,6 +5,16 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Trace both full-refresh and incremental SQL branches (plus compiled fallback and branch-conditional hooks) in PII lineage and attribute branch-specific leaks accurately.
+- Require direct `SET MASKING POLICY` hooks or tags explicitly configured in `pii.masking_tags` as masking evidence for PII-001 and PII-002 (and recognized `pii_tags` or `masking_tags` for PII-003 refresh protection), and parse multi-tag `SET`/`UNSET TAG` clauses.
+- Expand nested wildcards such as `OBJECT_CONSTRUCT(*)` (including CTE column aliases and scalar subqueries) in PII lineage while honoring exclusions and surfacing incomplete-schema uncertainty.
+- Preserve repeated post-hook and pre-hook operations in order across single and merged configuration spellings.
+- Reject known non-manifest artifacts (such as `catalog.json`) passed to `--manifest` with exit code `2` and actionable guidance, and infer a unique root package or reject ambiguous missing `metadata.project_name` without breaking legitimate empty `--changed-only` runs.
+- Preserve exact decimal precision from eval YAML suites through validation and DuckDB comparisons, and detect DuckDB relation collisions by unique node ID before executing assertions.
+- Require `not_null` checks on every key column (including composite and quoted keys) in MED-004, and flag always-true join predicates in FINOPS-005.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

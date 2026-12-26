@@ -32,7 +32,7 @@ from dbt_agent_gate.sql.ast import (
     parse_snowflake_sql,
 )
 from dbt_agent_gate.sql.jinja import RenderedSql, render_model_sql, select_analysis_sql
-from dbt_agent_gate.sql.lineage import ProjectLineage, trace_project_lineage
+from dbt_agent_gate.sql.lineage import ProjectLineage, _has_render_stubs, trace_project_lineage
 from dbt_agent_gate.sql.suppressions import SuppressionMap, parse_suppressions
 
 
@@ -103,11 +103,11 @@ class ModelSql:
             or (self.incremental is not None and self.incremental.parse_failed)
         )
 
-    @cached_property
-    def projections(self) -> dict[str, exp.Expr]:
-        """Map normalized output names to source expressions for column diagnostics."""
-        query = self.analysis.primary
+    @staticmethod
+    def _projections_for(parsed: ParsedSql | None) -> dict[str, exp.Expr]:
+        """Map normalized output names to source expressions for one query variant."""
         outputs: dict[str, exp.Expr] = {}
+        query = parsed.primary if parsed else None
         if isinstance(query, exp.Selectable):
             for item in query.selects:
                 if item.is_star:
@@ -117,12 +117,33 @@ class ModelSql:
                     name = normalize_snowflake_identifier(
                         identifier.sql("snowflake", comments=False)
                     )
-                    outputs[name] = item
+                    outputs.setdefault(name, item)
         return outputs
 
-    def projection_line(self, column: str) -> int:
-        item = self.projections.get(column, self.projections.get("*"))
-        return find_expression_line(item, self.rendered.raw_code) if item is not None else 1
+    @cached_property
+    def _projection_maps(self) -> dict[str, dict[str, exp.Expr]]:
+        return {
+            "analysis": self._projections_for(self.analysis),
+            "full_refresh": self._projections_for(self.full_refresh),
+            "incremental": self._projections_for(self.incremental),
+        }
+
+    @cached_property
+    def projections(self) -> dict[str, exp.Expr]:
+        maps = self._projection_maps
+        return maps["incremental"] | maps["full_refresh"] | maps["analysis"]
+
+    def projection_line(self, column: str, *, branch: str | None = None) -> int:
+        order = ["analysis", "full_refresh", "incremental"]
+        if branch in ("incremental", "full_refresh"):
+            order.remove(branch)
+            order.insert(0, branch)
+        for variant in order:
+            projections = self._projection_maps[variant]
+            item = projections.get(column, projections.get("*"))
+            if item is not None:
+                return find_expression_line(item, self.rendered.raw_code)
+        return 1
 
     def sentinel_queries(self) -> Iterator[exp.Expr]:
         yield from self.sentinel.expressions
@@ -132,16 +153,12 @@ class ModelSql:
 
     def queries(self) -> Iterator[exp.Expr]:
         base, delta = self.analysis, self.incremental
-        if (
-            self.rendered.has_is_incremental_call
-            and self.full_refresh.primary is not None
-            and delta is not None
-            and delta.primary is not None
-        ):
-            clean_render = not self.rendered.warnings and "__dbt_stub_" not in (
-                self.rendered.full_refresh_sql + (self.rendered.incremental_sql or "")
-            )
-            if clean_render:
+        if self.rendered.has_is_incremental_call and delta is not None:
+            if (
+                self.full_refresh.primary is not None
+                and delta.primary is not None
+                and not _has_render_stubs(self.rendered)
+            ):
                 yield self.full_refresh.primary
                 if delta is not self.full_refresh:
                     yield delta.primary

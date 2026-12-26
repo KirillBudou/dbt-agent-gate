@@ -296,6 +296,12 @@ def test_workspace_boundary_and_tool_errors(tmp_path: Path, transport: str) -> N
                 await _error(client, "gate_check_project", "outside", manifest_path=path)
             await _error(client, "gate_check_project", "null byte", manifest_path="a\x00b")
             await _error(
+                client,
+                "gate_check_project",
+                "--catalog",
+                manifest_path="fixtures/bad_agent_pr/catalog.json",
+            )
+            await _error(
                 client, "gate_check_project", "outside", manifest_path=CLEAN, catalog_path="../x"
             )
             await _error(
